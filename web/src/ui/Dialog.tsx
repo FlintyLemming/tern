@@ -7,6 +7,7 @@ import { cx } from '../lib/cx'
 export interface DialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  onEscapeKeyDown?: RD.DialogContentProps['onEscapeKeyDown']
   title: ReactNode
   description?: ReactNode
   children?: ReactNode
@@ -15,7 +16,7 @@ export interface DialogProps {
 }
 
 // A modal: 16px radius, Level 2 shadow.
-export function Dialog({ open, onOpenChange, title, description, children, footer, wide }: DialogProps) {
+export function Dialog({ open, onOpenChange, onEscapeKeyDown, title, description, children, footer, wide }: DialogProps) {
   const { t } = useTranslation()
   return (
     <RD.Root open={open} onOpenChange={onOpenChange}>
@@ -24,6 +25,7 @@ export function Dialog({ open, onOpenChange, title, description, children, foote
         <RD.Content
           // without a description Radix wants an explicit "none"
           {...(description ? {} : { 'aria-describedby': undefined })}
+          onEscapeKeyDown={onEscapeKeyDown}
           className={cx(
             'fixed top-1/2 left-1/2 z-50 max-h-[85vh] w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto',
             'rounded-xl bg-surface p-6 shadow-2 focus:outline-none',

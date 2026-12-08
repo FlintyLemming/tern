@@ -46,7 +46,14 @@ export function UnlockPage() {
       {secretsMounted ? null : <p className="mb-4 text-caption text-danger">{t('unlock.no_secrets')}</p>}
       <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
         <Field label={t('unlock.passphrase')} error={error}>
-          <SecretInput value={passphrase} onChange={(e) => setPassphrase(e.target.value)} autoFocus />
+          <SecretInput
+            value={passphrase}
+            onChange={(e) => {
+              setPassphrase(e.target.value)
+              if (error) setError(undefined)
+            }}
+            autoFocus
+          />
         </Field>
         <Button variant="primary" type="submit" pending={unlock.isPending} className="self-end">
           {t('unlock.submit')}

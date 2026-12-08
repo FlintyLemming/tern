@@ -330,3 +330,212 @@ func TestBrowseSnapshotRefuses(t *testing.T) {
 	wantError(t, h.do("GET", snapBrowse(sync, snapID), nil), http.StatusBadRequest, "validation")
 	wantError(t, h.do("GET", "/api/v1/tasks/nope/snapshots/"+snapID+"/browse", nil), http.StatusNotFound, "not_found")
 }
+
+func connBrowseMkdir(id string) string { return "/api/v1/connections/" + id + "/browse/mkdir" }
+
+func TestBrowseLocalMkdir(t *testing.T) {
+	h := readyHarness(t)
+	root := t.TempDir()
+	mkdirs(t, root, "real")
+	if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	got := wantStatus(t, h.do("POST", "/api/v1/browse/mkdir", map[string]any{"parent": root, "name": "照片 2026"}), http.StatusCreated)
+	wantPath := filepath.Join(root, "照片 2026")
+	if got["name"] != "照片 2026" || got["path"] != wantPath {
+		t.Errorf("mkdir response = %v, want name %q path %q", got, "照片 2026", wantPath)
+	}
+	if fi, err := os.Stat(wantPath); err != nil || !fi.IsDir() {
+		t.Fatalf("created dir stat = %v, %v", fi, err)
+	}
+	listedAfter := wantStatus(t, h.do("GET", browseQuery("/api/v1/browse", root), nil), http.StatusOK)
+	if names, _ := listed(t, listedAfter); !reflect.DeepEqual(names, []string{"link", "real", "照片 2026"}) {
+		t.Errorf("listing after mkdir = %v", names)
+	}
+
+	// Creating an already-existing folder or colliding with an existing file returns 409 conflict.
+	wantError(t, h.do("POST", "/api/v1/browse/mkdir", map[string]any{"parent": root, "name": "照片 2026"}), http.StatusConflict, "conflict")
+	wantError(t, h.do("POST", "/api/v1/browse/mkdir", map[string]any{"parent": root, "name": "f.txt"}), http.StatusConflict, "conflict")
+
+	// Symlink to a directory counts as a valid parent folder.
+	linkParent := filepath.Join(root, "link")
+	got = wantStatus(t, h.do("POST", "/api/v1/browse/mkdir", map[string]any{"parent": linkParent, "name": "sub"}), http.StatusCreated)
+	if got["path"] != filepath.Join(linkParent, "sub") {
+		t.Errorf("symlink parent response = %v", got)
+	}
+	if fi, err := os.Stat(filepath.Join(root, "real", "sub")); err != nil || !fi.IsDir() {
+		t.Errorf("dir via symlink = %v, %v", fi, err)
+	}
+
+	// Missing parent must fail with 400 unreadable and never auto-create ancestors.
+	missingAncestor := filepath.Join(root, "missing")
+	wantError(t, h.do("POST", "/api/v1/browse/mkdir", map[string]any{"parent": filepath.Join(missingAncestor, "deeper"), "name": "child"}), http.StatusBadRequest, "unreadable")
+	if _, err := os.Stat(missingAncestor); !os.IsNotExist(err) {
+		t.Errorf("missing ancestor was created: %v", err)
+	}
+
+	// Parent pointing to a file fails with 400 unreadable.
+	wantError(t, h.do("POST", "/api/v1/browse/mkdir", map[string]any{"parent": filepath.Join(root, "f.txt"), "name": "child"}), http.StatusBadRequest, "unreadable")
+}
+
+func TestBrowseLocalMkdirValidation(t *testing.T) {
+	h := readyHarness(t)
+	root := t.TempDir()
+
+	for _, p := range []string{"", "relative/dir", "/a/../b", "/a/", "/a\nb", "/a\x00b"} {
+		e := wantError(t, h.do("POST", "/api/v1/browse/mkdir", map[string]any{"parent": p, "name": "ok"}), http.StatusBadRequest, "validation")
+		wantField(t, e, "parent")
+	}
+	for _, n := range []string{"", ".", "..", "a/b", `a\b`, "a\nb", "a\x00b", "a\tb", "a\x7fb"} {
+		e := wantError(t, h.do("POST", "/api/v1/browse/mkdir", map[string]any{"parent": root, "name": n}), http.StatusBadRequest, "validation")
+		wantField(t, e, "name")
+	}
+	e := wantError(t, h.do("POST", "/api/v1/browse/mkdir", map[string]any{"parent": "rel", "name": ".."}), http.StatusBadRequest, "validation")
+	wantField(t, e, "parent")
+	wantField(t, e, "name")
+
+	if validFolderName("bad\xffutf8") {
+		t.Error("validFolderName accepted invalid UTF-8")
+	}
+	wantError(t, h.do("POST", "/api/v1/browse/mkdir", map[string]any{"parent": root, "name": "ok", "extra": true}), http.StatusBadRequest, "bad_request")
+}
+
+func TestBrowseLocalMkdirUnwritable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes every folder")
+	}
+	h := readyHarness(t)
+	dir := filepath.Join(t.TempDir(), "ro")
+	if err := os.Mkdir(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o755) })
+	wantError(t, h.do("POST", "/api/v1/browse/mkdir", map[string]any{"parent": dir, "name": "sub"}), http.StatusBadRequest, "unreadable")
+}
+
+func TestBrowseMkdirGuards(t *testing.T) {
+	// Unauthenticated requests are rejected.
+	h := newHarness(t)
+	wantError(t, h.do("POST", "/api/v1/browse/mkdir", map[string]any{"parent": "/tmp", "name": "x"}), http.StatusUnauthorized, "unauthorized")
+	wantError(t, h.do("POST", connBrowseMkdir("c1"), map[string]any{"parent": "", "name": "x"}), http.StatusUnauthorized, "unauthorized")
+
+	// Locked vault is rejected with 503 vault_locked.
+	h.setupLegacy()
+	wantError(t, h.do("POST", "/api/v1/browse/mkdir", map[string]any{"parent": "/tmp", "name": "x"}), http.StatusServiceUnavailable, "vault_locked")
+	wantError(t, h.do("POST", connBrowseMkdir("c1"), map[string]any{"parent": "", "name": "x"}), http.StatusServiceUnavailable, "vault_locked")
+
+	// Missing or wrong CSRF token is rejected with 403 csrf.
+	h.unlock()
+	wantError(t, h.do("POST", "/api/v1/browse/mkdir", map[string]any{"parent": "/tmp", "name": "x"}, noCSRF()), http.StatusForbidden, "csrf")
+	wantError(t, h.do("POST", "/api/v1/browse/mkdir", map[string]any{"parent": "/tmp", "name": "x"}, header("X-CSRF-Token", "wrong")), http.StatusForbidden, "csrf")
+	wantError(t, h.do("POST", connBrowseMkdir("c1"), map[string]any{"parent": "", "name": "x"}, noCSRF()), http.StatusForbidden, "csrf")
+
+	// Snapshots are read-only and do not expose mkdir.
+	wantError(t, h.do("POST", "/api/v1/tasks/t1/snapshots/"+snapID+"/browse/mkdir", map[string]any{"parent": "/", "name": "x"}), http.StatusNotFound, "not_found")
+}
+
+func TestBrowseConnectionMkdir(t *testing.T) {
+	h := readyHarness(t)
+	id := h.sshConnID()
+
+	// Absolute path with trailing slash gets cleaned.
+	h.rclone.Add(faketool.Step{Stdout: lsjson("existing/")}, faketool.Step{})
+	got := wantStatus(t, h.do("POST", connBrowseMkdir(id), map[string]any{"parent": "/srv/backup/", "name": "2026"}), http.StatusCreated)
+	if got["name"] != "2026" || got["path"] != "/srv/backup/2026" {
+		t.Errorf("mkdir response = %v", got)
+	}
+	calls := h.rclone.Calls()
+	if len(calls) != 2 {
+		t.Fatalf("%d rclone calls, want 2", len(calls))
+	}
+	if calls[0].Args[0] != "lsjson" || calls[0].Args[1] != "remote:/srv/backup" {
+		t.Errorf("call[0] = %q", calls[0].Args)
+	}
+	if calls[1].Args[0] != "mkdir" || calls[1].Args[1] != "remote:/srv/backup/2026" ||
+		!calls[1].Has("--timeout", "30s") || !calls[1].Has("--contimeout", "15s") || !calls[1].Has("--low-level-retries", "1") {
+		t.Errorf("call[1] = %q", calls[1].Args)
+	}
+	if left, _ := filepath.Glob(filepath.Join(h.runtimeDir, "api-*")); len(left) > 0 {
+		t.Errorf("left behind: %v", left)
+	}
+
+	// SSH home ("") creates relative path.
+	before := len(h.rclone.Calls())
+	h.rclone.Add(faketool.Step{Stdout: lsjson("docs/")}, faketool.Step{})
+	got = wantStatus(t, h.do("POST", connBrowseMkdir(id), map[string]any{"parent": "", "name": "backups"}), http.StatusCreated)
+	if got["name"] != "backups" || got["path"] != "backups" {
+		t.Errorf("home mkdir response = %v", got)
+	}
+	calls = h.rclone.Calls()[before:]
+	if len(calls) != 2 || calls[0].Args[1] != "remote:" || calls[1].Args[0] != "mkdir" || calls[1].Args[1] != "remote:backups" {
+		t.Errorf("home calls = %+v", calls)
+	}
+
+	// Root ("/") creates "/backups".
+	before = len(h.rclone.Calls())
+	h.rclone.Add(faketool.Step{Stdout: "[]\n"}, faketool.Step{})
+	got = wantStatus(t, h.do("POST", connBrowseMkdir(id), map[string]any{"parent": "/", "name": "backups"}), http.StatusCreated)
+	if got["name"] != "backups" || got["path"] != "/backups" {
+		t.Errorf("root mkdir response = %v", got)
+	}
+	calls = h.rclone.Calls()[before:]
+	if len(calls) != 2 || calls[0].Args[1] != "remote:/" || calls[1].Args[0] != "mkdir" || calls[1].Args[1] != "remote:/backups" {
+		t.Errorf("root calls = %+v", calls)
+	}
+}
+
+func TestBrowseConnectionMkdirErrors(t *testing.T) {
+	h := readyHarness(t)
+	id := h.sshConnID()
+
+	// Missing parent: exit 3 from lsjson returns 400 unreadable and never runs rclone mkdir.
+	h.rclone.Add(faketool.Step{Exit: 3})
+	wantError(t, h.do("POST", connBrowseMkdir(id), map[string]any{"parent": "/srv/missing", "name": "new"}), http.StatusBadRequest, "unreadable")
+	if calls := h.rclone.Calls(); len(calls) != 1 || calls[0].Args[0] != "lsjson" {
+		t.Errorf("missing parent calls = %+v, want only lsjson", calls)
+	}
+
+	// Already exists: returns 409 conflict and never runs rclone mkdir.
+	before := len(h.rclone.Calls())
+	h.rclone.Add(faketool.Step{Stdout: lsjson("existing/", "other/")})
+	wantError(t, h.do("POST", connBrowseMkdir(id), map[string]any{"parent": "/srv/backup", "name": "existing"}), http.StatusConflict, "conflict")
+	if calls := h.rclone.Calls()[before:]; len(calls) != 1 || calls[0].Args[0] != "lsjson" {
+		t.Errorf("conflict calls = %+v, want only lsjson", calls)
+	}
+
+	// ListDirs failure returns 502 unreachable without calling mkdir.
+	before = len(h.rclone.Calls())
+	h.rclone.Add(faketool.Step{Exit: 5, Stderr: "ERROR : connection refused\n"})
+	wantError(t, h.do("POST", connBrowseMkdir(id), map[string]any{"parent": "/srv/backup", "name": "new"}), http.StatusBadGateway, "unreachable")
+	if calls := h.rclone.Calls()[before:]; len(calls) != 1 {
+		t.Errorf("list failure calls = %+v", calls)
+	}
+
+	// rclone mkdir failure returns 502 unreachable with secrets redacted.
+	davID := h.davConnID()
+	h.rclone.Add(
+		faketool.Step{Stdout: "obscured-pass\n"}, // rclone obscure
+		faketool.Step{Stdout: "[]\n"},            // rclone lsjson
+		faketool.Step{Exit: 1, Stderr: `{"level":"error","msg":"403 Forbidden for ` + davPass + `"}` + "\n"},
+	)
+	e := wantError(t, h.do("POST", connBrowseMkdir(davID), map[string]any{"parent": "/photos", "name": "2026"}), http.StatusBadGateway, "unreachable")
+	msg := e["message"].(string)
+	if !strings.Contains(msg, "403 Forbidden") || strings.Contains(msg, davPass) {
+		t.Errorf("message = %q; want rclone reason without password", msg)
+	}
+
+	// Unknown connection returns 404 not_found.
+	wantError(t, h.do("POST", connBrowseMkdir("nope"), map[string]any{"parent": "", "name": "x"}), http.StatusNotFound, "not_found")
+
+	// Validation errors.
+	e = wantError(t, h.do("POST", connBrowseMkdir(id), map[string]any{"parent": "a\x00b", "name": "ok"}), http.StatusBadRequest, "validation")
+	wantField(t, e, "parent")
+	for _, n := range []string{"", ".", "..", "a/b", `a\b`, "a\nb"} {
+		e = wantError(t, h.do("POST", connBrowseMkdir(id), map[string]any{"parent": "", "name": n}), http.StatusBadRequest, "validation")
+		wantField(t, e, "name")
+	}
+}

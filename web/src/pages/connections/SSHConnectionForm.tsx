@@ -11,6 +11,13 @@ import { Field } from '../../ui/Field'
 import { Input } from '../../ui/Input'
 import { Select } from '../../ui/Select'
 
+function omitKey(obj: Record<string, string>, key: string): Record<string, string> {
+  if (!(key in obj)) return obj
+  const next = { ...obj }
+  delete next[key]
+  return next
+}
+
 // The host key algorithm as the file name on the remote spells it.
 const hostKeyFile = (type: string) => type.replace(/^ssh-/, '').replace(/^ecdsa-sha2-nistp\d+$/, 'ecdsa')
 
@@ -31,6 +38,10 @@ export function SSHConnectionForm({ conn, onSaved }: { conn?: Connection; onSave
     conn ? { type: conn.host_key.split(' ')[0], authorized: conn.host_key, fingerprint: conn.host_key_fingerprint } : null,
   )
   const [confirmed, setConfirmed] = useState(Boolean(conn))
+  const [saveFields, setSaveFields] = useState<Record<string, string>>({})
+  const [saveGeneral, setSaveGeneral] = useState<unknown>(null)
+
+  const clearField = (k: string) => setSaveFields((prev) => omitKey(prev, k))
 
   const moved = () => {
     setFound(null)
@@ -48,6 +59,8 @@ export function SSHConnectionForm({ conn, onSaved }: { conn?: Connection; onSave
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (!found || !confirmed || save.isPending) return
+    setSaveFields({})
+    setSaveGeneral(null)
     save.mutate(
       {
         id: conn?.id,
@@ -60,18 +73,34 @@ export function SSHConnectionForm({ conn, onSaved }: { conn?: Connection; onSave
         host_key: found.authorized,
         ...(conn ? { version: conn.version } : {}),
       },
-      { onSuccess: onSaved },
+      {
+        onSuccess: onSaved,
+        onError: (err) => {
+          const f = fieldCodes(err)
+          const code = err instanceof ApiError ? err.code : ''
+          setSaveFields(f)
+          if (code !== 'validation' || !['name', 'host', 'port', 'username', 'ssh_key_id'].some((k) => k in f)) {
+            setSaveGeneral(err)
+          }
+        },
+      },
     )
   }
 
-  const fields = { ...fieldCodes(probe.error), ...fieldCodes(save.error) }
+  const fields = { ...fieldCodes(probe.error), ...saveFields }
   const probeFailed = probe.error instanceof ApiError && probe.error.code === 'unreachable'
-  const saveCode = save.error instanceof ApiError ? save.error.code : ''
 
   return (
     <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
       <Field label={t('common.name')} error={fieldText(t, fields.name)}>
-        <Input value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" />
+        <Input
+          value={name}
+          onChange={(e) => {
+            setName(e.target.value)
+            clearField('name')
+          }}
+          autoComplete="off"
+        />
       </Field>
       <div className="grid grid-cols-[1fr_7rem] gap-3">
         <Field label={t('conn.host')} error={fieldText(t, fields.host)}>
@@ -79,6 +108,7 @@ export function SSHConnectionForm({ conn, onSaved }: { conn?: Connection; onSave
             value={host}
             onChange={(e) => {
               setHost(e.target.value)
+              clearField('host')
               moved()
             }}
             autoComplete="off"
@@ -91,18 +121,30 @@ export function SSHConnectionForm({ conn, onSaved }: { conn?: Connection; onSave
             inputMode="numeric"
             onChange={(e) => {
               setPort(e.target.value)
+              clearField('port')
               moved()
             }}
           />
         </Field>
       </div>
       <Field label={t('conn.username')} error={fieldText(t, fields.username)}>
-        <Input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="off" spellCheck={false} />
+        <Input
+          value={username}
+          onChange={(e) => {
+            setUsername(e.target.value)
+            clearField('username')
+          }}
+          autoComplete="off"
+          spellCheck={false}
+        />
       </Field>
       <Field label={t('conn.key')} error={fieldText(t, fields.ssh_key_id)} hint={keys.data?.length === 0 ? t('conn.no_keys') : undefined}>
         <Select
           value={keyId}
-          onValueChange={setKeyId}
+          onValueChange={(v) => {
+            setKeyId(v)
+            clearField('ssh_key_id')
+          }}
           placeholder={t('conn.key_placeholder')}
           options={(keys.data ?? []).map((k) => ({ value: k.id, label: k.name }))}
         />
@@ -137,7 +179,7 @@ export function SSHConnectionForm({ conn, onSaved }: { conn?: Connection; onSave
         ) : null}
       </div>
 
-      {save.isError && (saveCode !== 'validation' || Object.keys(fields).length === 0) ? <Banner tone="danger">{errorText(t, save.error)}</Banner> : null}
+      {saveGeneral ? <Banner tone="danger">{errorText(t, saveGeneral)}</Banner> : null}
       <div className="flex justify-end">
         <Button variant="primary" type="submit" pending={save.isPending} disabled={!found || !confirmed}>
           {t('common.save')}

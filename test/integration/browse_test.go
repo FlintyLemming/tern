@@ -57,6 +57,52 @@ func TestBrowseLocal(t *testing.T) {
 	t.Errorf("/dev lists %v, no shm", l.names())
 }
 
+type apiErr struct {
+	Error struct {
+		Code string `json:"code"`
+	} `json:"error"`
+}
+
+// TestBrowseLocalMkdir creates a local folder through the API, rejects
+// duplicates with 409 conflict and refuses missing parents without creating
+// ancestors.
+func TestBrowseLocalMkdir(t *testing.T) {
+	a := kit.StartApp(t)
+	root := t.TempDir()
+
+	var created struct {
+		Name string `json:"name"`
+		Path string `json:"path"`
+	}
+	a.Must(http.StatusCreated, "POST", "/api/v1/browse/mkdir", map[string]any{"parent": root, "name": "照片 2025"}, &created)
+	wantPath := filepath.Join(root, "照片 2025")
+	if created.Name != "照片 2025" || created.Path != wantPath {
+		t.Errorf("created = %+v, want path %q", created, wantPath)
+	}
+	if fi, err := os.Stat(wantPath); err != nil || !fi.IsDir() {
+		t.Fatalf("stat(%q) = %v, %v", wantPath, fi, err)
+	}
+	if l := browse(t, a, "/api/v1/browse", root); !reflect.DeepEqual(l.names(), []string{"照片 2025"}) {
+		t.Errorf("listing = %q", l.names())
+	}
+
+	var ae apiErr
+	a.Must(http.StatusConflict, "POST", "/api/v1/browse/mkdir", map[string]any{"parent": root, "name": "照片 2025"}, &ae)
+	if ae.Error.Code != "conflict" {
+		t.Errorf("duplicate code = %q, want conflict", ae.Error.Code)
+	}
+
+	missing := filepath.Join(root, "nope")
+	ae = apiErr{}
+	a.Must(http.StatusBadRequest, "POST", "/api/v1/browse/mkdir", map[string]any{"parent": missing, "name": "child"}, &ae)
+	if ae.Error.Code != "unreadable" {
+		t.Errorf("missing parent code = %q, want unreadable", ae.Error.Code)
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Errorf("missing parent was created: %v", err)
+	}
+}
+
 // TestBrowseRemote lists folders on the real SSH and WebDAV servers, through
 // the bundled rclone with the configuration a sync run gets.
 func TestBrowseRemote(t *testing.T) {
@@ -90,6 +136,37 @@ func TestBrowseRemote(t *testing.T) {
 			l = browse(t, a, base, "")
 			if l.Path != "" {
 				t.Errorf("starting point listed as %q", l.Path)
+			}
+
+			// Create a remote subfolder, reject duplicate, refuse missing parent.
+			var created struct {
+				Name string `json:"name"`
+				Path string `json:"path"`
+			}
+			a.Must(http.StatusCreated, "POST", base+"/mkdir", map[string]any{"parent": dir.Task, "name": "新建 2025"}, &created)
+			if want := path.Join(dir.Task, "新建 2025"); created.Name != "新建 2025" || created.Path != want {
+				t.Errorf("mkdir = %+v, want path %q", created, want)
+			}
+			if fi, err := os.Stat(filepath.Join(dir.FS, "新建 2025")); err != nil || !fi.IsDir() {
+				t.Errorf("remote dir on disk = %v, %v", fi, err)
+			}
+			if l := browse(t, a, base, dir.Task); !reflect.DeepEqual(l.names(), []string{"a", "b", "新建 2025", "照片 2024"}) {
+				t.Errorf("listing after mkdir = %q", l.names())
+			}
+
+			var ae apiErr
+			a.Must(http.StatusConflict, "POST", base+"/mkdir", map[string]any{"parent": dir.Task, "name": "新建 2025"}, &ae)
+			if ae.Error.Code != "conflict" {
+				t.Errorf("duplicate code = %q, want conflict", ae.Error.Code)
+			}
+
+			ae = apiErr{}
+			a.Must(http.StatusBadRequest, "POST", base+"/mkdir", map[string]any{"parent": dir.Task + "/no-such-parent", "name": "child"}, &ae)
+			if ae.Error.Code != "unreadable" {
+				t.Errorf("missing parent code = %q, want unreadable", ae.Error.Code)
+			}
+			if _, err := os.Stat(filepath.Join(dir.FS, "no-such-parent")); !os.IsNotExist(err) {
+				t.Errorf("missing remote parent was created: %v", err)
 			}
 		})
 	}

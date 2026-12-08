@@ -6,7 +6,13 @@ import { Button } from '../../ui/Button'
 import { Field } from '../../ui/Field'
 import { Input, SecretInput } from '../../ui/Input'
 import { Select } from '../../ui/Select'
-import { ExcludesField, NumField, useFieldError } from './form'
+import { ExcludesField, NumField, omitErrors, shiftIndexedErrors, useClearErrors, useFieldError, type FieldErrors } from './form'
+
+function clearRepoTarget(prev: FieldErrors, key: string): FieldErrors {
+  const keys = [key]
+  if (prev.repo_password === 'wrong_repo_password') keys.push('repo_password')
+  return omitErrors(prev, ...keys)
+}
 
 export type RepoPasswordMode = 'generate' | 'own'
 
@@ -32,6 +38,7 @@ export function BackupFields({
 }) {
   const { t } = useTranslation()
   const fe = useFieldError()
+  const { clear, update } = useClearErrors()
   const sources = b.sources.length ? b.sources : ['']
   const repoConn = sshConns.find((c) => c.id === b.connection_id)
   return (
@@ -46,17 +53,35 @@ export function BackupFields({
                   value={src}
                   placeholder={t('task.local_placeholder')}
                   source={{ kind: 'local' }}
-                  onChange={(v) => set({ sources: sources.map((s, j) => (j === i ? v : s)) })}
+                  onChange={(v) => {
+                    clear(`backup.sources[${i}]`, 'backup.sources')
+                    set({ sources: sources.map((s, j) => (j === i ? v : s)) })
+                  }}
                 />
               </Field>
             </div>
-            <Button aria-label={t('common.remove')} disabled={sources.length === 1} onClick={() => set({ sources: sources.filter((_, j) => j !== i) })} className="mt-0.5">
+            <Button
+              aria-label={t('common.remove')}
+              disabled={sources.length === 1}
+              onClick={() => {
+                update((prev) => shiftIndexedErrors(prev, 'backup.sources', i))
+                set({ sources: sources.filter((_, j) => j !== i) })
+              }}
+              className="mt-0.5"
+            >
               <X aria-hidden className="size-4" />
             </Button>
           </div>
         ))}
         {fe('backup.sources') ? <p className="text-caption text-danger">{fe('backup.sources')}</p> : null}
-        <Button icon={<Plus aria-hidden className="size-4" />} onClick={() => set({ sources: [...sources, ''] })} className="self-start">
+        <Button
+          icon={<Plus aria-hidden className="size-4" />}
+          onClick={() => {
+            clear('backup.sources')
+            set({ sources: [...sources, ''] })
+          }}
+          className="self-start"
+        >
           {t('task.add_source')}
         </Button>
       </div>
@@ -67,7 +92,10 @@ export function BackupFields({
         <Field label={t('task.repo_conn')} hint={t('task.repo_conn_hint')} error={fe('backup.connection_id')}>
           <Select
             value={b.connection_id}
-            onValueChange={(v) => set({ connection_id: v })}
+            onValueChange={(v) => {
+              update((prev) => clearRepoTarget(prev, 'backup.connection_id'))
+              set({ connection_id: v })
+            }}
             placeholder={t('task.conn_placeholder')}
             options={sshConns.map((c) => ({ value: c.id, label: c.name }))}
           />
@@ -78,7 +106,10 @@ export function BackupFields({
             placeholder="/srv/backup/…"
             source={repoConn ? { kind: 'connection', id: repoConn.id, type: 'ssh', name: repoConn.name } : null}
             unavailable={t('browse.need_conn')}
-            onChange={(v) => set({ repo_path: v })}
+            onChange={(v) => {
+              update((prev) => clearRepoTarget(prev, 'backup.repo_path'))
+              set({ repo_path: v })
+            }}
           />
         </Field>
       </div>
@@ -94,7 +125,10 @@ export function BackupFields({
               label={t(`task.keep_${k}`)}
               error={fe(`backup.keep.${k}`)}
               value={b.keep[k]}
-              onChange={(n) => set({ keep: { ...b.keep, [k]: n } })}
+              onChange={(n) => {
+                clear(`backup.keep.${k}`)
+                set({ keep: { ...b.keep, [k]: n } })
+              }}
             />
           ))}
         </div>
@@ -107,22 +141,39 @@ export function BackupFields({
           error={fe('backup.limit_upload_kib')}
           value={b.limit_upload_kib}
           emptyZero
-          onChange={(n) => set({ limit_upload_kib: n })}
+          onChange={(n) => {
+            clear('backup.limit_upload_kib')
+            set({ limit_upload_kib: n })
+          }}
         />
-        <NumField label={t('task.connections')} error={fe('backup.connections')} value={b.connections} onChange={(n) => set({ connections: n })} />
+        <NumField
+          label={t('task.connections')}
+          error={fe('backup.connections')}
+          value={b.connections}
+          onChange={(n) => {
+            clear('backup.connections')
+            set({ connections: n })
+          }}
+        />
         <NumField
           label={t('task.prune_every')}
           hint={t('task.period_hint')}
           error={fe('backup.prune_every_days')}
           value={b.prune_every_days}
-          onChange={(n) => set({ prune_every_days: n })}
+          onChange={(n) => {
+            clear('backup.prune_every_days')
+            set({ prune_every_days: n })
+          }}
         />
         <NumField
           label={t('task.check_every')}
           hint={t('task.period_hint')}
           error={fe('backup.check_every_days')}
           value={b.check_every_days}
-          onChange={(n) => set({ check_every_days: n })}
+          onChange={(n) => {
+            clear('backup.check_every_days')
+            set({ check_every_days: n })
+          }}
         />
       </div>
     </div>

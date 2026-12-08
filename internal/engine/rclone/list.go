@@ -71,3 +71,28 @@ func ListDirs(ctx context.Context, bin, conf, dir string, red *redact.Redactor) 
 	}
 	return names, true, nil
 }
+
+// Mkdir creates target on the remote of the rclone.conf at conf. Failures are
+// *model.KindError with the reason redacted by red.
+func Mkdir(ctx context.Context, bin, conf, target string, red *redact.Redactor) error {
+	if bin == "" {
+		bin = "rclone"
+	}
+	args := []string{"mkdir", remote(target), "--config", conf,
+		"--timeout", "30s", "--contimeout", "15s", "--low-level-retries", "1"}
+	res, err := proc.Run(ctx, proc.Cmd{Path: bin, Args: args})
+	if err != nil {
+		return &model.KindError{Kind: model.KindConfig, Msg: "cannot start rclone", Err: err}
+	}
+	if res.Signaled {
+		return &model.KindError{Kind: model.KindNetwork, Msg: "creating the remote folder took too long", Err: context.Cause(ctx)}
+	}
+	if res.ExitCode != exitOK {
+		msg := fmt.Sprintf("rclone mkdir failed (exit %d)", res.ExitCode)
+		if r := reason(red, res.StderrTail); r != "" {
+			msg += ": " + r
+		}
+		return &model.KindError{Kind: ExitKind(res.ExitCode, res.StderrTail), Msg: msg}
+	}
+	return nil
+}

@@ -20,6 +20,13 @@ export function restoreCommand(repository: string, snapshotId: string, subpath: 
   return `restic -r ${shQuote(repository)} restore ${shQuote(what)} --target ${target ? shQuote(target) : '…'}`
 }
 
+function omitKeys(obj: Record<string, string>, ...keys: string[]): Record<string, string> {
+  if (!keys.some((k) => k in obj)) return obj
+  const next = { ...obj }
+  for (const k of keys) delete next[k]
+  return next
+}
+
 export function RestoreDialog({ taskId, repository, snap, onClose }: { taskId: string; repository: string; snap: Snapshot | null; onClose: () => void }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -27,31 +34,65 @@ export function RestoreDialog({ taskId, repository, snap, onClose }: { taskId: s
   const [subpath, setSubpath] = useState('')
   const [target, setTarget] = useState('')
   const [required, setRequired] = useState(false)
+  const [fields, setFields] = useState<Record<string, string>>({})
+  const [generalError, setGeneralError] = useState<unknown>(null)
   const [shown, setShown] = useState<string>()
   if (snap && shown !== snap.id) {
     setShown(snap.id)
     setSubpath('')
     setTarget('')
     setRequired(false)
+    setFields({})
+    setGeneralError(null)
     restore.reset()
+  }
+
+  const onSubpathChange = (v: string) => {
+    setSubpath(v)
+    setFields((prev) => omitKeys(prev, 'subpath', 'snapshot_id'))
+  }
+
+  const onTargetChange = (v: string) => {
+    setTarget(v)
+    setRequired(false)
+    setFields((prev) => omitKeys(prev, 'target_dir'))
   }
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (!snap || restore.isPending) return
-    if (!target.trim()) return setRequired(true)
+    if (!target.trim()) {
+      setRequired(true)
+      setGeneralError(null)
+      setFields((prev) => omitKeys(prev, 'target_dir'))
+      return
+    }
     setRequired(false)
-    restore.mutate({ id: taskId, snapshot_id: snap.id, subpath: subpath.trim() || undefined, target_dir: target.trim() }, { onSuccess: (r) => navigate(`/runs/${r.run_id}`) })
+    setFields({})
+    setGeneralError(null)
+    restore.mutate(
+      { id: taskId, snapshot_id: snap.id, subpath: subpath.trim() || undefined, target_dir: target.trim() },
+      {
+        onSuccess: (r) => navigate(`/runs/${r.run_id}`),
+        onError: (err) => {
+          const f = fieldCodes(err)
+          const code = err instanceof ApiError ? err.code : ''
+          setFields(f)
+          if (code !== 'validation' || Object.keys(f).length === 0) setGeneralError(err)
+        },
+      },
+    )
   }
 
-  const fields = fieldCodes(restore.error)
-  const code = restore.error instanceof ApiError ? restore.error.code : ''
   return (
     <Dialog
       open={Boolean(snap)}
       onOpenChange={(o) => {
         if (!o) {
           setShown(undefined)
+          setRequired(false)
+          setFields({})
+          setGeneralError(null)
           onClose()
         }
       }}
@@ -63,22 +104,22 @@ export function RestoreDialog({ taskId, repository, snap, onClose }: { taskId: s
         <Field label={t('snap.subpath')} hint={t('snap.subpath_hint')} error={fieldText(t, fields.subpath ?? fields.snapshot_id)}>
           <PathInput
             value={subpath}
-            onChange={setSubpath}
+            onChange={onSubpathChange}
             // "/" is the whole snapshot, which is what an empty subpath says
-            onPick={(p) => setSubpath(p === '/' ? '' : p)}
+            onPick={(p) => onSubpathChange(p === '/' ? '' : p)}
             source={
               snap ? { kind: 'snapshot', taskId, snapshotId: snap.id, shortId: snap.short_id, start: snap.paths.length === 1 ? snap.paths[0] : '/' } : null
             }
           />
         </Field>
         <Field label={t('snap.target')} error={required ? t('v.required') : fieldText(t, fields.target_dir)}>
-          <PathInput value={target} onChange={setTarget} source={{ kind: 'local' }} placeholder={`/targets/restore-${snap?.short_id ?? ''}`} />
+          <PathInput value={target} onChange={onTargetChange} source={{ kind: 'local' }} placeholder={`/targets/restore-${snap?.short_id ?? ''}`} />
         </Field>
         <div className="flex flex-col gap-1">
           <p className="text-eyebrow text-ink-secondary">{t('snap.command')}</p>
           <CodeBlock text={restoreCommand(repository, snap?.id ?? '', subpath.trim(), target.trim())} copyable />
         </div>
-        {restore.isError && (code !== 'validation' || Object.keys(fields).length === 0) ? <Banner tone="danger">{errorText(t, restore.error)}</Banner> : null}
+        {generalError ? <Banner tone="danger">{errorText(t, generalError)}</Banner> : null}
         <div className="flex justify-end">
           <Button variant="primary" type="submit" pending={restore.isPending}>
             {t('snap.start')}

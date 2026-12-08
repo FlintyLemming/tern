@@ -88,12 +88,76 @@ export function hasNaN(v: unknown): boolean {
 
 // ---- field errors, keyed exactly like the server's `fields` ("sync.pairs[1].local")
 
-const ErrorsCtx = createContext<Record<string, string>>({})
+export type FieldErrors = Record<string, string>
+
+export interface ErrorsContextValue {
+  errors: FieldErrors
+  clear: (...keys: string[]) => void
+  clearPrefix: (prefix: string) => void
+  update: (fn: (prev: FieldErrors) => FieldErrors) => void
+}
+
+const escapeRe = (s: string) => s.replace(/[.[\]]/g, '\\$&')
+
+export function omitErrors(prev: FieldErrors, ...keys: string[]): FieldErrors {
+  if (!keys.some((k) => k in prev)) return prev
+  const next = { ...prev }
+  for (const k of keys) delete next[k]
+  return next
+}
+
+export function clearErrorPrefix(prev: FieldErrors, prefix: string): FieldErrors {
+  const re = new RegExp(`^${escapeRe(prefix)}(?:\\[\\d+\\](?:\\..*)?)?$`)
+  let changed = false
+  const next: FieldErrors = {}
+  for (const [k, v] of Object.entries(prev)) {
+    if (re.test(k)) changed = true
+    else next[k] = v
+  }
+  return changed ? next : prev
+}
+
+export function shiftIndexedErrors(prev: FieldErrors, prefix: string, removedIndex: number, clearOverlaps = false): FieldErrors {
+  const re = new RegExp(`^${escapeRe(prefix)}\\[(\\d+)\\](.*)$`)
+  let changed = false
+  const next: FieldErrors = {}
+  for (const [k, v] of Object.entries(prev)) {
+    if (k === prefix) {
+      changed = true
+      continue
+    }
+    const m = re.exec(k)
+    if (!m) {
+      next[k] = v
+      continue
+    }
+    const idx = Number(m[1])
+    if (idx === removedIndex || (clearOverlaps && v === 'overlaps')) {
+      changed = true
+      continue
+    }
+    if (idx > removedIndex) {
+      changed = true
+      next[`${prefix}[${idx - 1}]${m[2]}`] = v
+    } else {
+      next[k] = v
+    }
+  }
+  return changed ? next : prev
+}
+
+const noop = () => {}
+const ErrorsCtx = createContext<ErrorsContextValue>({ errors: {}, clear: noop, clearPrefix: noop, update: noop })
 export const ErrorsProvider = ErrorsCtx.Provider
+
+export function useClearErrors() {
+  const { clear, clearPrefix, update } = useContext(ErrorsCtx)
+  return { clear, clearPrefix, update }
+}
 
 // useFieldError gives the localized error of one server field, if any.
 export function useFieldError(): (key: string) => string | undefined {
-  const errs = useContext(ErrorsCtx)
+  const { errors: errs } = useContext(ErrorsCtx)
   const { t } = useTranslation()
   return (key) => {
     const code = errs[key]
@@ -106,11 +170,11 @@ export function useFieldError(): (key: string) => string | undefined {
 
 // useListErrors collects "prefix[i]" errors as "line i+1: …" text.
 export function useListErrors(prefix: string): string | undefined {
-  const errs = useContext(ErrorsCtx)
+  const { errors: errs } = useContext(ErrorsCtx)
   const { t } = useTranslation()
   const lines = Object.entries(errs)
     .map(([k, code]) => {
-      const m = new RegExp(`^${prefix.replace(/[.[\]]/g, '\\$&')}\\[(\\d+)\\]$`).exec(k)
+      const m = new RegExp(`^${escapeRe(prefix)}\\[(\\d+)\\]$`).exec(k)
       return m ? { n: Number(m[1]) + 1, code } : null
     })
     .filter((x): x is { n: number; code: string } => x !== null)
@@ -175,6 +239,7 @@ export function ExcludesField({ prefix, value, onChange }: { prefix: string; val
   const { t } = useTranslation()
   const [text, setText] = useState(() => value.join('\n'))
   const error = useListErrors(prefix)
+  const { clearPrefix } = useClearErrors()
   return (
     <Field label={t('task.excludes')} hint={t('task.excludes_hint')} error={error}>
       <Textarea
@@ -183,6 +248,7 @@ export function ExcludesField({ prefix, value, onChange }: { prefix: string; val
         value={text}
         onChange={(e) => {
           setText(e.target.value)
+          clearPrefix(prefix)
           onChange(
             e.target.value
               .split('\n')

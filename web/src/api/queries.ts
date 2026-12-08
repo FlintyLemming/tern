@@ -5,6 +5,7 @@ import type {
   AppStatus,
   Connection,
   ConnectionInput,
+  CreatedFolder,
   CreatedTask,
   CsrfToken,
   FolderListing,
@@ -309,6 +310,20 @@ export const useBrowse = (src: BrowseSource, path: string) =>
     refetchOnWindowFocus: false,
     placeholderData: keepPreviousData,
   })
+
+export function useCreateFolder(src: BrowseSource) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (v: { parent: string; name: string }) => {
+      if (src.kind === 'snapshot') return Promise.reject(new Error('snapshots are read-only'))
+      return request<CreatedFolder>('POST', `${browseBase(src)}/mkdir`, v)
+    },
+    onSuccess: (res, v) => {
+      void qc.invalidateQueries({ queryKey: qk.browse(src, v.parent), exact: true, refetchType: 'none' })
+      void qc.invalidateQueries({ queryKey: qk.browse(src, res.path), exact: true, refetchType: 'none' })
+    },
+  })
+}
 
 export const useRestore = () =>
   useMutation({

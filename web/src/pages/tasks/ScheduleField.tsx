@@ -10,7 +10,7 @@ import { Field } from '../../ui/Field'
 import { Input } from '../../ui/Input'
 import { Select } from '../../ui/Select'
 import { Switch } from '../../ui/Switch'
-import { NumField, useFieldError, type Draft } from './form'
+import { NumField, useClearErrors, useFieldError, type Draft } from './form'
 
 const PRESETS: [string, string][] = [
   ['manual', ''],
@@ -30,6 +30,7 @@ export function ScheduleField({ d, patch, onState }: { d: Draft; patch: (p: Part
   const { t, i18n } = useTranslation()
   const zone = useNodeZone()
   const fe = useFieldError()
+  const { clear } = useClearErrors()
   const [custom, setCustom] = useState(() => presetOf(d.schedule) === 'custom')
   const [preview, setPreview] = useState<SchedulePreview | null>(null)
   const [error, setError] = useState<string>()
@@ -78,7 +79,12 @@ export function ScheduleField({ d, patch, onState }: { d: Draft; patch: (p: Part
             onValueChange={(v) => {
               setCustom(v === 'custom')
               const expr = PRESETS.find(([k]) => k === v)?.[1]
-              if (expr !== undefined) patch({ schedule: expr })
+              if (expr !== undefined) {
+                setError(undefined)
+                onStateRef.current({ invalid: false })
+                clear('schedule')
+                patch({ schedule: expr })
+              }
             }}
             options={[...PRESETS.map(([k]) => ({ value: k, label: t(`task.preset_${k}`) })), { value: 'custom', label: t('task.preset_custom') }]}
           />
@@ -91,6 +97,9 @@ export function ScheduleField({ d, patch, onState }: { d: Draft; patch: (p: Part
             className="font-mono"
             onChange={(e) => {
               setCustom(presetOf(e.target.value) === 'custom')
+              setError(undefined)
+              onStateRef.current({ invalid: false })
+              clear('schedule')
               patch({ schedule: e.target.value })
             }}
           />
@@ -125,7 +134,10 @@ export function ScheduleField({ d, patch, onState }: { d: Draft; patch: (p: Part
           value={d.stale_after_sec}
           scale={3600}
           emptyZero
-          onChange={(n) => patch({ stale_after_sec: n })}
+          onChange={(n) => {
+            clear('stale_after_sec')
+            patch({ stale_after_sec: n })
+          }}
         />
         <NumField
           label={t('task.max_runtime')}
@@ -134,7 +146,10 @@ export function ScheduleField({ d, patch, onState }: { d: Draft; patch: (p: Part
           value={d.max_runtime_sec}
           scale={60}
           emptyZero
-          onChange={(n) => patch({ max_runtime_sec: n })}
+          onChange={(n) => {
+            clear('max_runtime_sec')
+            patch({ max_runtime_sec: n })
+          }}
         />
       </div>
     </div>

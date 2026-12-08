@@ -219,3 +219,62 @@ it('restore: picks a folder inside the snapshot; / means all of it', async () =>
   await r.user.click(within(picker).getByRole('button', { name: '选择此文件夹' }))
   expect(target).toHaveValue('/targets')
 })
+
+it('restore: picking or typing target and subpath clears required and server errors', async () => {
+  const r = renderAt('/snapshots?task=t1', {
+    'GET /api/v1/browse': { body: { path: '/targets', missing: false, truncated: false, entries: [] } },
+    'GET /api/v1/tasks/t1/snapshots/abcd1234/browse': { body: { path: '/data/docs', missing: false, truncated: false, entries: [] } },
+    'POST /api/v1/tasks/t1/restore': {
+      status: 400,
+      body: { error: { code: 'validation', message: 'bad restore', fields: { subpath: 'invalid', target_dir: 'not_empty' } } },
+    },
+  })
+  const dlg = await openRestore(r)
+  const sub = within(dlg).getByLabelText('子路径（可选）')
+  const target = within(dlg).getByLabelText('目标目录')
+
+  // local required error clears when picking via PathInput
+  await r.user.click(within(dlg).getByRole('button', { name: '开始恢复' }))
+  expect(target).toHaveAttribute('aria-invalid', 'true')
+  expect(within(dlg).getByText('必填')).toBeInTheDocument()
+
+  await r.user.click(within(target.parentElement!).getByRole('button', { name: '浏览文件夹' }))
+  let picker = await screen.findByRole('dialog', { name: '选择文件夹' })
+  await within(picker).findByText('这里没有子文件夹。')
+  await r.user.click(within(picker).getByRole('button', { name: '选择此文件夹' }))
+  expect(target).toHaveValue('/targets')
+  expect(target).not.toHaveAttribute('aria-invalid', 'true')
+  expect(within(dlg).queryByText('必填')).toBeNull()
+
+  // server field errors clear on subpath onPick and target typing without phantom banner
+  await r.user.click(within(dlg).getByRole('button', { name: '开始恢复' }))
+  await waitFor(() => expect(sub).toHaveAttribute('aria-invalid', 'true'))
+  expect(target).toHaveAttribute('aria-invalid', 'true')
+
+  await r.user.click(within(sub.parentElement!).getByRole('button', { name: '浏览文件夹' }))
+  picker = await screen.findByRole('dialog', { name: '选择文件夹' })
+  await within(picker).findByText('这里没有子文件夹。')
+  await r.user.click(within(picker).getByRole('button', { name: '选择此文件夹' }))
+  expect(sub).not.toHaveAttribute('aria-invalid', 'true')
+
+  await r.user.type(target, '/new')
+  expect(target).not.toHaveAttribute('aria-invalid', 'true')
+  expect(within(dlg).queryByText('目标目录已有内容。换一个新目录')).toBeNull()
+  expect(within(dlg).queryByText('有字段没填对，见各输入框下方')).toBeNull()
+})
+
+it('recovery info: typing password clears error', async () => {
+  const r = renderAt('/tasks/t1', {
+    'POST /api/v1/tasks/t1/recovery-info': { status: 403, body: { error: { code: 'forbidden', message: 'wrong password' } } },
+  })
+  const dlg = await openRecovery(r)
+  const pw = within(dlg).getByLabelText('管理员密码')
+  await r.user.type(pw, 'wrong one here')
+  await r.user.click(within(dlg).getByRole('button', { name: '查看' }))
+  expect(await within(dlg).findByText('密码不对')).toBeInTheDocument()
+  expect(pw).toHaveAttribute('aria-invalid', 'true')
+
+  await r.user.type(pw, 'a')
+  expect(pw).not.toHaveAttribute('aria-invalid', 'true')
+  expect(within(dlg).queryByText('密码不对')).toBeNull()
+})

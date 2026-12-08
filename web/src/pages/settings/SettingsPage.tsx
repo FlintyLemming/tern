@@ -20,6 +20,13 @@ import { useToast } from '../../ui/Toast'
 
 type Errs = Record<string, string | undefined>
 
+function omitKeys<T>(obj: Record<string, T>, ...keys: string[]): Record<string, T> {
+  if (!keys.some((k) => k in obj)) return obj
+  const next = { ...obj }
+  for (const k of keys) delete next[k]
+  return next
+}
+
 function NodeAndRuns({ s }: { s: Settings }) {
   const { t } = useTranslation()
   const toast = useToast()
@@ -30,12 +37,21 @@ function NodeAndRuns({ s }: { s: Settings }) {
   const [days, setDays] = useState(String(s.log_keep_days))
   const [runs, setRuns] = useState(String(s.log_keep_runs))
   const [errs, setErrs] = useState<Errs>({})
+  const [serverErrs, setServerErrs] = useState<Record<string, string>>({})
+  const [generalError, setGeneralError] = useState<unknown>(null)
+
+  const clearField = (k: string) => {
+    setErrs((prev) => omitKeys(prev, k))
+    setServerErrs((prev) => omitKeys(prev, k))
+  }
 
   const inRange = (v: string, lo: number, hi: number) => /^\d+$/.test(v.trim()) && Number(v) >= lo && Number(v) <= hi
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (save.isPending) return
+    setServerErrs({})
+    setGeneralError(null)
     const local: Errs = {}
     if (!NODE_NAME_RE.test(nodeName)) local.node_name = t('v.node_name')
     if (!inRange(conc, 1, 8)) local.max_concurrent = t('settings.range_concurrent')
@@ -45,18 +61,32 @@ function NodeAndRuns({ s }: { s: Settings }) {
     if (Object.keys(local).length) return
     save.mutate(
       { node_name: nodeName, max_concurrent: Number(conc), log_keep_days: Number(days), log_keep_runs: Number(runs) },
-      { onSuccess: () => toast(t('common.saved')) },
+      {
+        onSuccess: () => toast(t('common.saved')),
+        onError: (er) => {
+          const f = fieldCodes(er)
+          setServerErrs(f)
+          if (Object.keys(f).length === 0) setGeneralError(er)
+        },
+      },
     )
   }
-  const server = fieldCodes(save.error)
-  const err = (k: string) => errs[k] ?? fieldText(t, server[k])
+  const err = (k: string) => errs[k] ?? fieldText(t, serverErrs[k])
 
   return (
     <Card title={t('settings.node')}>
       <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
         <div className="grid gap-4 sm:grid-cols-3">
           <Field label={t('settings.node_name')} hint={t('settings.node_name_hint')} error={err('node_name')}>
-            <Input value={nodeName} onChange={(e) => setNodeName(e.target.value)} autoComplete="off" spellCheck={false} />
+            <Input
+              value={nodeName}
+              onChange={(e) => {
+                setNodeName(e.target.value)
+                clearField('node_name')
+              }}
+              autoComplete="off"
+              spellCheck={false}
+            />
           </Field>
           <div className="flex flex-col gap-1">
             <p className="text-eyebrow text-ink-secondary">{t('settings.timezone')}</p>
@@ -72,16 +102,37 @@ function NodeAndRuns({ s }: { s: Settings }) {
         </div>
         <div className="grid gap-4 sm:grid-cols-3">
           <Field label={t('settings.max_concurrent')} hint={t('settings.max_concurrent_hint')} error={err('max_concurrent')}>
-            <Input inputMode="numeric" value={conc} onChange={(e) => setConc(e.target.value)} />
+            <Input
+              inputMode="numeric"
+              value={conc}
+              onChange={(e) => {
+                setConc(e.target.value)
+                clearField('max_concurrent')
+              }}
+            />
           </Field>
           <Field label={t('settings.log_keep_days')} error={err('log_keep_days')}>
-            <Input inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} />
+            <Input
+              inputMode="numeric"
+              value={days}
+              onChange={(e) => {
+                setDays(e.target.value)
+                clearField('log_keep_days')
+              }}
+            />
           </Field>
           <Field label={t('settings.log_keep_runs')} error={err('log_keep_runs')}>
-            <Input inputMode="numeric" value={runs} onChange={(e) => setRuns(e.target.value)} />
+            <Input
+              inputMode="numeric"
+              value={runs}
+              onChange={(e) => {
+                setRuns(e.target.value)
+                clearField('log_keep_runs')
+              }}
+            />
           </Field>
         </div>
-        {save.isError && Object.keys(server).length === 0 ? <Banner tone="danger">{errorText(t, save.error)}</Banner> : null}
+        {generalError ? <Banner tone="danger">{errorText(t, generalError)}</Banner> : null}
         <div className="flex justify-end">
           <Button variant="primary" type="submit" pending={save.isPending}>
             {t('settings.save')}
@@ -103,6 +154,7 @@ function ChangePassword() {
   const [again, setAgain] = useState('')
   const [errs, setErrs] = useState<Errs>({})
   const [other, setOther] = useState<string>()
+  const clearErrs = (...keys: string[]) => setErrs((prev) => omitKeys(prev, ...keys))
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -141,14 +193,32 @@ function ChangePassword() {
     <Card title={t('settings.password_title')}>
       <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
         <Field label={t('settings.current_password')} error={errs.cur}>
-          <SecretInput value={cur} onChange={(e) => setCur(e.target.value)} />
+          <SecretInput
+            value={cur}
+            onChange={(e) => {
+              setCur(e.target.value)
+              clearErrs('cur')
+            }}
+          />
         </Field>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label={t('settings.new_password')} hint={t('setup.password_hint')} error={errs.next}>
-            <SecretInput value={next} onChange={(e) => setNext(e.target.value)} />
+            <SecretInput
+              value={next}
+              onChange={(e) => {
+                setNext(e.target.value)
+                clearErrs('next', 'again')
+              }}
+            />
           </Field>
           <Field label={t('settings.new_password_again')} error={errs.again}>
-            <SecretInput value={again} onChange={(e) => setAgain(e.target.value)} />
+            <SecretInput
+              value={again}
+              onChange={(e) => {
+                setAgain(e.target.value)
+                clearErrs('again')
+              }}
+            />
           </Field>
         </div>
         {other ? <Banner tone="danger">{other}</Banner> : null}

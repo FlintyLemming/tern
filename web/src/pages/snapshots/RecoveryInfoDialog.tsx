@@ -85,7 +85,14 @@ export function RecoveryInfoDialog({ taskId, taskName, open, onOpenChange }: { t
       ) : (
         <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
           <Field label={t('rec.password')} error={error}>
-            <SecretInput value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
+            <SecretInput
+              value={password}
+              onChange={(e) => {
+                setPassword(e.target.value)
+                if (error) setError(undefined)
+              }}
+              autoFocus
+            />
           </Field>
           <div className="flex justify-end">
             <Button variant="primary" type="submit" pending={ask.isPending}>

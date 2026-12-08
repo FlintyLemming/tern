@@ -98,3 +98,55 @@ it('explains a zone the browser cannot name', async () => {
   renderSettings({}, { ...system, timezone: 'Local' })
   expect(await screen.findByText('容器没有设置 TZ 环境变量，界面上的时间按 UTC 显示。')).toBeInTheDocument()
 })
+
+it('editing settings inputs clears local and server errors', async () => {
+  const { user } = renderSettings({
+    'PUT /api/v1/settings': { status: 400, body: { error: { code: 'validation', message: 'invalid', fields: { node_name: 'invalid' } } } },
+  })
+  const node = await screen.findByLabelText('节点名')
+  const conc = screen.getByLabelText('全局同时运行的任务数')
+  await waitFor(() => expect(conc).toHaveValue('1'))
+
+  // local range error clears on edit
+  await user.clear(conc)
+  await user.type(conc, '0')
+  await user.click(screen.getByRole('button', { name: '保存设置' }))
+  expect(conc).toHaveAttribute('aria-invalid', 'true')
+  await user.clear(conc)
+  await user.type(conc, '2')
+  expect(conc).not.toHaveAttribute('aria-invalid', 'true')
+  expect(screen.queryByText('要在 1 到 8 之间')).toBeNull()
+
+  // server field error clears on edit without showing general banner
+  await user.click(screen.getByRole('button', { name: '保存设置' }))
+  await waitFor(() => expect(node).toHaveAttribute('aria-invalid', 'true'))
+  await user.type(node, '2')
+  expect(node).not.toHaveAttribute('aria-invalid', 'true')
+  expect(screen.queryByText('格式不对')).toBeNull()
+  expect(screen.queryByText('有字段没填对，见各输入框下方')).toBeNull()
+})
+
+it('change password: typing clears field errors including mismatch when editing new password', async () => {
+  const { user } = renderSettings()
+  const card = (await screen.findByRole('heading', { name: '修改管理员密码' })).closest('section')!
+  const cur = within(card).getByLabelText('当前密码')
+  const next = within(card).getByLabelText('新密码')
+  const again = within(card).getByLabelText('再输一遍新密码')
+
+  await user.click(within(card).getByRole('button', { name: '修改密码' }))
+  expect(cur).toHaveAttribute('aria-invalid', 'true')
+  expect(next).toHaveAttribute('aria-invalid', 'true')
+
+  await user.type(cur, 'old password 1')
+  expect(cur).not.toHaveAttribute('aria-invalid', 'true')
+  await user.type(next, 'new password 22')
+  expect(next).not.toHaveAttribute('aria-invalid', 'true')
+  await user.type(again, 'mismatch password')
+  await user.click(within(card).getByRole('button', { name: '修改密码' }))
+  expect(again).toHaveAttribute('aria-invalid', 'true')
+
+  // editing new password clears stale mismatch on again
+  await user.type(next, '3')
+  expect(again).not.toHaveAttribute('aria-invalid', 'true')
+  expect(within(card).queryByText('两次输入不一致')).toBeNull()
+})

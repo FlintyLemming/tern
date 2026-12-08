@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { ApiError } from '../../api/client'
@@ -17,7 +17,7 @@ import { Switch } from '../../ui/Switch'
 import { useToast } from '../../ui/Toast'
 import { RecoveryInfoDialog } from '../snapshots/RecoveryInfoDialog'
 import { BackupFields, type RepoPasswordMode } from './BackupFields'
-import { draftOf, ErrorsProvider, hasNaN, newDraft, useFieldError, type Draft } from './form'
+import { clearErrorPrefix, draftOf, ErrorsProvider, hasNaN, newDraft, omitErrors, useClearErrors, useFieldError, type Draft, type FieldErrors } from './form'
 import { HookFields } from './HookFields'
 import { RecoveryDialog } from './RecoveryDialog'
 import { ScheduleField } from './ScheduleField'
@@ -85,13 +85,19 @@ function EditorForm({
   const type: TaskType = d.type
   const sshConns = useMemo(() => (conns.data ?? []).filter((c) => c.type === 'ssh'), [conns.data])
 
-  const [errors, setErrors] = useState<Record<string, string>>({})
+  const [errors, setErrors] = useState<FieldErrors>({})
   const [general, setGeneral] = useState<string>()
+  const [validationBanner, setValidationBanner] = useState(false)
   const [conflict, setConflict] = useState(false)
   const [scheduleInvalid, setScheduleInvalid] = useState(false)
   const [recoveryOpen, setRecoveryOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [showRecovery, setShowRecovery] = useState(false)
+
+  const clearError = useCallback((...keys: string[]) => setErrors((prev) => omitErrors(prev, ...keys)), [])
+  const clearPrefix = useCallback((prefix: string) => setErrors((prev) => clearErrorPrefix(prev, prefix)), [])
+  const updateErrors = useCallback((fn: (prev: FieldErrors) => FieldErrors) => setErrors(fn), [])
+  const errorsCtx = useMemo(() => ({ errors, clear: clearError, clearPrefix, update: updateErrors }), [errors, clearError, clearPrefix, updateErrors])
 
   // repository password: only while creating a backup task
   const [pwMode, setPwMode] = useState<RepoPasswordMode>('generate')
@@ -102,8 +108,12 @@ function EditorForm({
   const asked = useRef(false)
   const regenerate = () => {
     setGenerating(true)
+    setGeneral(undefined)
     generateRepoPassword()
-      .then((r) => setGenPw(r.password))
+      .then((r) => {
+        setGenPw(r.password)
+        clearError('repo_password')
+      })
       .catch((e: unknown) => setGeneral(errorText(t, e)))
       .finally(() => setGenerating(false))
   }
@@ -130,10 +140,12 @@ function EditorForm({
 
   const fail = (e: unknown) => {
     setRecoveryOpen(false)
+    setValidationBanner(false)
     if (!(e instanceof ApiError)) return setGeneral(errorText(t, e))
-    if (e.code === 'validation' && e.fields) {
+    if (e.code === 'validation' && e.fields && Object.keys(e.fields).length > 0) {
       setErrors(e.fields)
-      setGeneral(t('error.validation'))
+      setGeneral(undefined)
+      setValidationBanner(true)
     } else if (e.code === 'wrong_repo_password') {
       setErrors({ repo_password: 'wrong_repo_password' })
       setGeneral(undefined)
@@ -152,6 +164,7 @@ function EditorForm({
     if (save.isPending) return
     setErrors({})
     setGeneral(undefined)
+    setValidationBanner(false)
     save.mutate(
       { id: d.id, task: { ...body(), ...extra } },
       {
@@ -172,16 +185,25 @@ function EditorForm({
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (save.isPending || scheduleInvalid) return
-    if (hasNaN(d)) return setGeneral(t('error.validation'))
+    if (hasNaN(d)) {
+      setGeneral(undefined)
+      setValidationBanner(true)
+      return
+    }
     if (creating && type === 'backup') {
       // nothing is sent before the recovery information has been kept
-      const local: Record<string, string> = {}
+      const local: FieldErrors = {}
       if (!repoPassword) local.repo_password = 'required'
       if (!d.backup?.connection_id) local['backup.connection_id'] = 'required'
       if (!d.backup?.repo_path) local['backup.repo_path'] = 'required'
       setErrors(local)
-      if (Object.keys(local).length) return setGeneral(t('error.validation'))
+      if (Object.keys(local).length) {
+        setGeneral(undefined)
+        setValidationBanner(true)
+        return
+      }
       setGeneral(undefined)
+      setValidationBanner(false)
       setRecoveryOpen(true)
       return
     }
@@ -190,9 +212,10 @@ function EditorForm({
 
   const repoConn = sshConns.find((c) => c.id === d.backup?.connection_id)
   const title = creating ? t(type === 'backup' ? 'task.new_backup' : 'task.new_sync') : t('task.edit')
+  const banner = general ?? (validationBanner && (Object.keys(errors).length > 0 || hasNaN(d)) ? t('error.validation') : undefined)
 
   return (
-    <ErrorsProvider value={errors}>
+    <ErrorsProvider value={errorsCtx}>
       <PageHeader
         title={title}
         description={d.name || undefined}
@@ -223,7 +246,7 @@ function EditorForm({
             <p className="text-caption text-ink-muted">{t('task.conflict_hint')}</p>
           </Banner>
         ) : null}
-        {general ? <Banner tone="danger">{general}</Banner> : null}
+        {banner ? <Banner tone="danger">{banner}</Banner> : null}
 
         <Card title={t('task.section_basic')}>
           <BasicFields d={d} patch={patch} />
@@ -242,7 +265,20 @@ function EditorForm({
               sshConns={sshConns}
               repoPassword={
                 creating
-                  ? { mode: pwMode, setMode: setPwMode, value: repoPassword, setValue: setOwnPw, regenerate, generating }
+                  ? {
+                      mode: pwMode,
+                      setMode: (m) => {
+                        setPwMode(m)
+                        clearError('repo_password')
+                      },
+                      value: repoPassword,
+                      setValue: (v) => {
+                        setOwnPw(v)
+                        clearError('repo_password')
+                      },
+                      regenerate,
+                      generating,
+                    }
                   : undefined
               }
             />
@@ -320,10 +356,18 @@ function EditorForm({
 function BasicFields({ d, patch }: { d: Draft; patch: (p: Partial<Draft>) => void }) {
   const { t } = useTranslation()
   const fe = useFieldError()
+  const { clear } = useClearErrors()
   return (
     <div className="flex flex-col gap-4">
       <Field label={t('task.name')} error={fe('name')}>
-        <Input value={d.name} onChange={(e) => patch({ name: e.target.value })} autoComplete="off" />
+        <Input
+          value={d.name}
+          onChange={(e) => {
+            clear('name')
+            patch({ name: e.target.value })
+          }}
+          autoComplete="off"
+        />
       </Field>
       <label className="flex items-center gap-3">
         <Switch checked={d.enabled} onCheckedChange={(v) => patch({ enabled: v })} aria-label={t('task.enabled')} />
@@ -339,6 +383,7 @@ function BasicFields({ d, patch }: { d: Draft; patch: (p: Partial<Draft>) => voi
 function RetryFields({ d, patch }: { d: Draft; patch: (p: Partial<Draft>) => void }) {
   const { t } = useTranslation()
   const fe = useFieldError()
+  const { clear, clearPrefix } = useClearErrors()
   const [delays, setDelays] = useState(() => d.retry.delays_sec.map((s) => String(Number((s / 60).toFixed(2)))).join(', '))
   const [retries, setRetries] = useState(String(d.retry.retries))
   const delayError =
@@ -353,6 +398,7 @@ function RetryFields({ d, patch }: { d: Draft; patch: (p: Partial<Draft>) => voi
           value={retries}
           onChange={(e) => {
             setRetries(e.target.value)
+            clear('retry.retries')
             const n = e.target.value.trim() === '' ? 0 : Number(e.target.value)
             patch({ retry: { ...d.retry, retries: Number.isInteger(n) ? n : Number.NaN } })
           }}
@@ -363,6 +409,7 @@ function RetryFields({ d, patch }: { d: Draft; patch: (p: Partial<Draft>) => voi
           value={delays}
           onChange={(e) => {
             setDelays(e.target.value)
+            clearPrefix('retry.delays_sec')
             const parts = e.target.value
               .split(/[,，\s]+/)
               .map((x) => x.trim())

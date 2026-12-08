@@ -424,3 +424,184 @@ it('sync: each side of a folder pair browses its own end', async () => {
   await user.click(within(picker).getByRole('button', { name: '选择此文件夹' }))
   expect(local).toHaveValue('/data')
 })
+
+// ---- clearing validation errors on edit / select / pick
+
+it('backup: selecting connection and picking/typing repo path clears required errors', async () => {
+  const { user } = renderAt('/tasks/new?type=backup', {
+    'GET /api/v1/connections/c1/browse': folders('/srv', ['repos']),
+  })
+  const conn = await screen.findByLabelText('仓库连接')
+  const repo = screen.getByLabelText('远端路径')
+  await waitFor(() => expect(screen.getByLabelText('仓库密码')).toHaveValue('GENERATEDPASS0123456789abcdefghi'))
+
+  await user.click(screen.getByRole('button', { name: '保存' }))
+  expect(conn).toHaveAttribute('aria-invalid', 'true')
+  expect(repo).toHaveAttribute('aria-invalid', 'true')
+  expect(screen.getAllByText('必填')).toHaveLength(2)
+  expect(screen.getByText('有字段没填对，见各输入框下方')).toBeInTheDocument()
+
+  // selecting a connection clears its required error immediately
+  await choose(user, '仓库连接', 'nas2')
+  expect(conn).not.toHaveAttribute('aria-invalid', 'true')
+  expect(repo).toHaveAttribute('aria-invalid', 'true')
+  expect(screen.getAllByText('必填')).toHaveLength(1)
+
+  // picking via PathInput clears repo_path error and validation banner
+  await user.click(browseButton(repo))
+  const picker = await screen.findByRole('dialog', { name: '选择文件夹' })
+  await within(picker).findByRole('button', { name: 'repos' })
+  await user.click(within(picker).getByRole('button', { name: '选择此文件夹' }))
+  expect(repo).toHaveValue('/srv')
+  expect(repo).not.toHaveAttribute('aria-invalid', 'true')
+  expect(screen.queryByText('必填')).toBeNull()
+  expect(screen.queryByText('有字段没填对，见各输入框下方')).toBeNull()
+
+  // typing into repo_path also clears its required error
+  await user.clear(repo)
+  await user.click(screen.getByRole('button', { name: '保存' }))
+  expect(repo).toHaveAttribute('aria-invalid', 'true')
+  await user.type(repo, '/srv/new-repo')
+  expect(repo).not.toHaveAttribute('aria-invalid', 'true')
+  expect(screen.queryByText('有字段没填对，见各输入框下方')).toBeNull()
+})
+
+it('backup: password mode switch, password input, sources, excludes, and hook switch clear errors', async () => {
+  const { user } = renderAt('/tasks/new?type=backup', {
+    'POST /api/v1/tasks': {
+      status: 400,
+      body: {
+        error: {
+          code: 'validation',
+          message: 'invalid task',
+          fields: {
+            name: 'required',
+            'backup.sources[0]': 'required',
+            'backup.excludes[0]': 'invalid',
+            'pre.connection_id': 'required',
+          },
+        },
+      },
+    },
+  })
+  await waitFor(() => expect(screen.getByLabelText('仓库密码')).toHaveValue('GENERATEDPASS0123456789abcdefghi'))
+
+  // own password required error clears on typing and on switching back to generated mode
+  await user.click(screen.getByRole('radio', { name: '自己填写' }))
+  await choose(user, '仓库连接', 'nas2')
+  await user.type(screen.getByLabelText('远端路径'), '/srv/repo')
+  await user.click(screen.getByRole('button', { name: '保存' }))
+  expect(screen.getByLabelText('仓库密码')).toHaveAttribute('aria-invalid', 'true')
+  await user.type(screen.getByLabelText('仓库密码'), 'secret')
+  expect(screen.getByLabelText('仓库密码')).not.toHaveAttribute('aria-invalid', 'true')
+
+  await user.clear(screen.getByLabelText('仓库密码'))
+  await user.click(screen.getByRole('button', { name: '保存' }))
+  expect(screen.getByLabelText('仓库密码')).toHaveAttribute('aria-invalid', 'true')
+  await user.click(screen.getByRole('radio', { name: '生成随机密码' }))
+  expect(screen.getByLabelText('仓库密码')).not.toHaveAttribute('aria-invalid', 'true')
+
+  // switch pre hook to SSH so pre.connection_id is rendered, then submit to trigger server field errors
+  const pre = screen.getByRole('group', { name: '任务前命令' })
+  await choose(user, '执行位置', '某个 SSH 连接的远端', pre)
+  await user.click(screen.getByRole('button', { name: '保存' }))
+  const dlg = await screen.findByRole('dialog')
+  await user.click(within(dlg).getByLabelText('我已把恢复信息保存到这台机器以外的地方'))
+  await user.click(within(dlg).getByRole('button', { name: '确认并创建' }))
+
+  const name = screen.getByLabelText('名称')
+  const source = within(screen.getAllByTestId('source')[0]).getByLabelText('源目录')
+  const excludes = screen.getByLabelText('排除规则（每行一条）')
+  const preConn = within(pre).getByLabelText('SSH 连接')
+  await waitFor(() => expect(name).toHaveAttribute('aria-invalid', 'true'))
+  expect(source).toHaveAttribute('aria-invalid', 'true')
+  expect(excludes).toHaveAttribute('aria-invalid', 'true')
+  expect(preConn).toHaveAttribute('aria-invalid', 'true')
+
+  await user.type(name, 'docs2')
+  expect(name).not.toHaveAttribute('aria-invalid', 'true')
+  await user.type(source, '/data/docs')
+  expect(source).not.toHaveAttribute('aria-invalid', 'true')
+  await user.type(excludes, '*.tmp')
+  expect(excludes).not.toHaveAttribute('aria-invalid', 'true')
+  // switching hook back to local clears stale pre.connection_id and the validation banner
+  await choose(user, '执行位置', '容器内', pre)
+  expect(screen.queryByText('有字段没填对，见各输入框下方')).toBeNull()
+})
+
+it('sync: editing overlapping pair, switching delete mode, and changing protocol clear errors', async () => {
+  const { user } = renderAt('/tasks/t2', {
+    'PUT /api/v1/tasks/t2': {
+      status: 400,
+      body: {
+        error: {
+          code: 'validation',
+          message: 'invalid task',
+          fields: {
+            'sync.connection_id': 'wrong_type',
+            'sync.pairs[1].local': 'overlaps',
+            'sync.max_deletes': 'invalid',
+            'sync.transfers': 'invalid',
+          },
+        },
+      },
+    },
+  })
+  await waitFor(() => expect(screen.getAllByTestId('pair')).toHaveLength(2))
+  await choose(user, '删除策略', '镜像')
+  await user.click(screen.getByRole('button', { name: '保存' }))
+
+  const conn = screen.getByLabelText('连接')
+  const pair0Local = within(screen.getAllByTestId('pair')[0]).getByLabelText('本机路径')
+  const pair1Local = within(screen.getAllByTestId('pair')[1]).getByLabelText('本机路径')
+  const maxDeletes = screen.getByLabelText('单次最多删除')
+  const transfers = screen.getByLabelText('并发文件数')
+
+  await waitFor(() => expect(conn).toHaveAttribute('aria-invalid', 'true'))
+  expect(pair1Local).toHaveAttribute('aria-invalid', 'true')
+  expect(maxDeletes).toHaveAttribute('aria-invalid', 'true')
+  expect(transfers).toHaveAttribute('aria-invalid', 'true')
+
+  // editing pair 0 local resolves overlap error on pair 1
+  await user.type(pair0Local, '2')
+  expect(pair1Local).not.toHaveAttribute('aria-invalid', 'true')
+
+  // switching delete mode to keep clears hidden max_deletes error
+  await choose(user, '删除策略', '只增改，不删除')
+  await choose(user, '删除策略', '镜像')
+  expect(screen.getByLabelText('单次最多删除')).not.toHaveAttribute('aria-invalid', 'true')
+
+  // switching protocol to WebDAV clears stale SSH connection_id and transfers errors
+  await choose(user, '协议', 'WebDAV')
+  expect(conn).not.toHaveAttribute('aria-invalid', 'true')
+  expect(screen.getByLabelText('并发文件数')).not.toHaveAttribute('aria-invalid', 'true')
+  expect(screen.queryByText('有字段没填对，见各输入框下方')).toBeNull()
+})
+
+it('sync: removing a pair drops its error and shifts later pair errors', async () => {
+  const { user } = renderAt('/tasks/t2', {
+    'PUT /api/v1/tasks/t2': {
+      status: 400,
+      body: {
+        error: {
+          code: 'validation',
+          message: 'invalid task',
+          fields: {
+            'sync.pairs[0].local': 'invalid',
+            'sync.pairs[1].remote': 'required',
+          },
+        },
+      },
+    },
+  })
+  await waitFor(() => expect(screen.getAllByTestId('pair')).toHaveLength(2))
+  await user.click(screen.getByRole('button', { name: '保存' }))
+  await waitFor(() => expect(within(screen.getAllByTestId('pair')[0]).getByLabelText('本机路径')).toHaveAttribute('aria-invalid', 'true'))
+  expect(within(screen.getAllByTestId('pair')[1]).getByLabelText('远端路径')).toHaveAttribute('aria-invalid', 'true')
+
+  // removing pair 0 drops pair 0's local error and shifts pair 1's remote error to index 0
+  await user.click(within(screen.getAllByTestId('pair')[0]).getByRole('button', { name: '移除' }))
+  const remaining = screen.getAllByTestId('pair')[0]
+  expect(within(remaining).getByLabelText('本机路径')).not.toHaveAttribute('aria-invalid', 'true')
+  expect(within(remaining).getByLabelText('远端路径')).toHaveAttribute('aria-invalid', 'true')
+})

@@ -96,3 +96,16 @@ it('login elsewhere: no QTS hint', async () => {
   await screen.findByLabelText('管理员密码')
   expect(screen.queryByText(/QTS/)).toBeNull()
 })
+
+it('login: typing clears wrong password error', async () => {
+  const { user } = renderLogin('/login', { status: 401, body: { error: { code: 'unauthorized', message: 'wrong password' } } })
+  const pw = await screen.findByLabelText('管理员密码')
+  await user.type(pw, 'nope nope nope')
+  await user.click(screen.getByRole('button', { name: '登录' }))
+  expect(await screen.findByText('密码不对')).toBeInTheDocument()
+  expect(pw).toHaveAttribute('aria-invalid', 'true')
+
+  await user.type(pw, 'a')
+  expect(pw).not.toHaveAttribute('aria-invalid', 'true')
+  expect(screen.queryByText('密码不对')).toBeNull()
+})

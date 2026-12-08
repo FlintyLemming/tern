@@ -302,6 +302,11 @@ export interface FolderEntry {
   mount: boolean // a mount point: a volume of the container, a NAS data volume
 }
 
+export interface CreatedFolder {
+  name: string
+  path: string
+}
+
 export interface Recovery {
   repository: string
   password: string

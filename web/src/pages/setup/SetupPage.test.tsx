@@ -116,3 +116,35 @@ it('blocks the wizard when /secrets is not mounted', async () => {
   expect(document.querySelectorAll('input, select, textarea')).toHaveLength(0)
   expect(screen.queryByRole('button', { name: '完成初始化' })).toBeNull()
 })
+
+it('setup: editing inputs clears local and server field errors', async () => {
+  const { user } = renderSetup({ status: 400, body: { error: { code: 'validation', message: 'invalid', fields: { node_name: 'invalid' } } } })
+  const pw = screen.getByLabelText('管理员密码')
+  const again = screen.getByLabelText('再输一遍')
+  const node = screen.getByLabelText('节点名')
+  const submit = screen.getByRole('button', { name: '完成初始化' })
+
+  await user.click(submit)
+  expect(pw).toHaveAttribute('aria-invalid', 'true')
+  expect(node).toHaveAttribute('aria-invalid', 'true')
+
+  await user.type(pw, good)
+  expect(pw).not.toHaveAttribute('aria-invalid', 'true')
+  await user.type(node, 'nas-home')
+  expect(node).not.toHaveAttribute('aria-invalid', 'true')
+
+  // mismatch on again clears when editing password
+  await user.type(again, good + 'x')
+  await user.click(submit)
+  expect(again).toHaveAttribute('aria-invalid', 'true')
+  await user.type(pw, 'x')
+  expect(again).not.toHaveAttribute('aria-invalid', 'true')
+  expect(screen.queryByText('两次输入不一致')).toBeNull()
+
+  // server field error clears when editing node_name
+  await user.click(submit)
+  await waitFor(() => expect(node).toHaveAttribute('aria-invalid', 'true'))
+  await user.type(node, '-2')
+  expect(node).not.toHaveAttribute('aria-invalid', 'true')
+  expect(screen.queryByText('格式不对')).toBeNull()
+})

@@ -230,3 +230,115 @@ it('keys: import leaves no private key or passphrase in memory', async () => {
   await waitFor(() => expect(inMutationCache(qc, 'PRIVATE KEY')).toBe(false))
   expect(inMutationCache(qc, 'key-passphrase-xyz')).toBe(false)
 })
+
+it('webdav: editing fields clears validation errors without showing a general banner', async () => {
+  const { user } = renderPage({
+    'POST /api/v1/connections': {
+      status: 400,
+      body: { error: { code: 'validation', message: 'invalid connection', fields: { name: 'required', url: 'embedded_credentials' } } },
+    },
+  })
+  await user.click(await screen.findByRole('button', { name: '新建 WebDAV 连接' }))
+  const dlg = await screen.findByRole('dialog')
+  const name = within(dlg).getByLabelText('名称')
+  const url = within(dlg).getByLabelText('地址')
+  await user.click(within(dlg).getByRole('button', { name: '保存' }))
+  expect(await within(dlg).findByText('地址里不能带用户名或密码')).toBeInTheDocument()
+  expect(name).toHaveAttribute('aria-invalid', 'true')
+  expect(url).toHaveAttribute('aria-invalid', 'true')
+
+  await user.type(url, 'https://dav2.example/')
+  expect(url).not.toHaveAttribute('aria-invalid', 'true')
+  expect(within(dlg).queryByText('地址里不能带用户名或密码')).toBeNull()
+  expect(name).toHaveAttribute('aria-invalid', 'true')
+
+  await user.type(name, 'dav2')
+  expect(name).not.toHaveAttribute('aria-invalid', 'true')
+  expect(within(dlg).queryByText('必填')).toBeNull()
+  expect(within(dlg).queryByText('有字段没填对，见各输入框下方')).toBeNull()
+})
+
+it('ssh: editing inputs and choosing a key clear validation errors', async () => {
+  const { user } = renderPage({
+    'POST /api/v1/connections/probe': { body: probe },
+    'POST /api/v1/connections': {
+      status: 400,
+      body: { error: { code: 'validation', message: 'invalid connection', fields: { name: 'required', username: 'required', ssh_key_id: 'required' } } },
+    },
+  })
+  await user.click(await screen.findByRole('button', { name: '新建 SSH 连接' }))
+  const dlg = await screen.findByRole('dialog')
+  await user.type(within(dlg).getByLabelText('主机'), 'nas3.example')
+  await user.click(within(dlg).getByRole('button', { name: '获取指纹' }))
+  await user.click(await within(dlg).findByLabelText('我已在对端核对过这个指纹'))
+  await user.click(within(dlg).getByRole('button', { name: '保存' }))
+
+  const name = within(dlg).getByLabelText('名称')
+  const username = within(dlg).getByLabelText('用户名')
+  const keyField = within(dlg).getByLabelText('密钥')
+  await waitFor(() => expect(name).toHaveAttribute('aria-invalid', 'true'))
+  expect(username).toHaveAttribute('aria-invalid', 'true')
+  expect(keyField).toHaveAttribute('aria-invalid', 'true')
+
+  await user.type(name, 'nas3')
+  expect(name).not.toHaveAttribute('aria-invalid', 'true')
+  await user.type(username, 'backup')
+  expect(username).not.toHaveAttribute('aria-invalid', 'true')
+  await choose(user, '密钥', 'nas key', dlg)
+  expect(keyField).not.toHaveAttribute('aria-invalid', 'true')
+  expect(within(dlg).queryByText('必填')).toBeNull()
+  expect(within(dlg).queryByText('有字段没填对，见各输入框下方')).toBeNull()
+})
+
+it('keys: editing inputs in generate, import, and rename dialogs clears errors', async () => {
+  const { user } = renderPage(
+    {
+      'POST /api/v1/ssh-keys': [
+        { status: 400, body: { error: { code: 'validation', message: 'invalid', fields: { name: 'required' } } } },
+        { status: 400, body: { error: { code: 'passphrase_required', message: 'passphrase required' } } },
+        { status: 400, body: { error: { code: 'unsupported_key', message: 'unsupported key' } } },
+      ],
+      'PUT /api/v1/ssh-keys/k1': { status: 400, body: { error: { code: 'validation', message: 'invalid', fields: { name: 'required' } } } },
+    },
+    'keys',
+  )
+
+  // GenerateKeyDialog
+  await user.click(await screen.findByRole('button', { name: '生成密钥' }))
+  let dlg = await screen.findByRole('dialog')
+  await user.click(within(dlg).getByRole('button', { name: '生成' }))
+  const genName = within(dlg).getByLabelText('名称')
+  await waitFor(() => expect(genName).toHaveAttribute('aria-invalid', 'true'))
+  await user.type(genName, 'k2')
+  expect(genName).not.toHaveAttribute('aria-invalid', 'true')
+  expect(within(dlg).queryByText('有字段没填对，见各输入框下方')).toBeNull()
+  await user.click(within(dlg).getByRole('button', { name: '关闭' }))
+
+  // ImportKeyDialog: passphrase_required and unsupported_key
+  await user.click(screen.getByRole('button', { name: '导入密钥' }))
+  dlg = await screen.findByRole('dialog')
+  await user.click(within(dlg).getByRole('button', { name: '导入' }))
+  const pass = within(dlg).getByLabelText('私钥口令（可选）')
+  await waitFor(() => expect(pass).toHaveAttribute('aria-invalid', 'true'))
+  await user.type(pass, 'p')
+  expect(pass).not.toHaveAttribute('aria-invalid', 'true')
+
+  await user.click(within(dlg).getByRole('button', { name: '导入' }))
+  const priv = within(dlg).getByLabelText('私钥')
+  await waitFor(() => expect(priv).toHaveAttribute('aria-invalid', 'true'))
+  await user.type(priv, 'x')
+  expect(priv).not.toHaveAttribute('aria-invalid', 'true')
+  await user.click(within(dlg).getByRole('button', { name: '关闭' }))
+
+  // RenameKeyDialog
+  const row = (await screen.findByText('nas key')).closest('tr')!
+  await user.click(within(row).getByRole('button', { name: '重命名' }))
+  dlg = await screen.findByRole('dialog')
+  const renameInput = within(dlg).getByLabelText('名称')
+  await user.clear(renameInput)
+  await user.click(within(dlg).getByRole('button', { name: '保存' }))
+  await waitFor(() => expect(renameInput).toHaveAttribute('aria-invalid', 'true'))
+  await user.type(renameInput, 'renamed')
+  expect(renameInput).not.toHaveAttribute('aria-invalid', 'true')
+  expect(within(dlg).queryByText('有字段没填对，见各输入框下方')).toBeNull()
+})

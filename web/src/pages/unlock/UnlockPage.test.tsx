@@ -48,3 +48,17 @@ it('unlock: success marks the vault unlocked', async () => {
   expect(f.of('POST', '/api/v1/unlock')[0].body).toEqual({ passphrase: 'the real passphrase' })
   expect(screen.getByLabelText('解锁口令')).toHaveValue('')
 })
+
+it('unlock: typing clears wrong passphrase error', async () => {
+  fakeFetch({ 'GET /api/v1/status': locked(), 'POST /api/v1/unlock': { status: 403, body: { error: { code: 'forbidden', message: 'wrong passphrase' } } } })
+  const { user } = renderRoutes(<Route path="/unlock" element={<UnlockPage />} />, '/unlock')
+  const input = screen.getByLabelText('解锁口令')
+  await user.type(input, 'not it at all')
+  await user.click(screen.getByRole('button', { name: '解锁' }))
+  expect(await screen.findByText('口令不对')).toBeInTheDocument()
+  expect(input).toHaveAttribute('aria-invalid', 'true')
+
+  await user.type(input, 'a')
+  expect(input).not.toHaveAttribute('aria-invalid', 'true')
+  expect(screen.queryByText('口令不对')).toBeNull()
+})

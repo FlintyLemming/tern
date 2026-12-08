@@ -37,15 +37,26 @@ function PublicKeyResult({ k, onDone }: { k: SSHKey; onDone: () => void }) {
   )
 }
 
+function omitKey(obj: Record<string, string>, key: string): Record<string, string> {
+  if (!(key in obj)) return obj
+  const next = { ...obj }
+  delete next[key]
+  return next
+}
+
 export function GenerateKeyDialog({ open, onOpenChange }: Props) {
   const { t } = useTranslation()
   const create = useCreateKey()
   const [name, setName] = useState('')
   const [made, setMade] = useState<SSHKey>()
+  const [fields, setFields] = useState<Record<string, string>>({})
+  const [generalError, setGeneralError] = useState<unknown>(null)
   const close = (o: boolean) => {
     if (!o) {
       setName('')
       setMade(undefined)
+      setFields({})
+      setGeneralError(null)
       create.reset()
     }
     onOpenChange(o)
@@ -53,9 +64,20 @@ export function GenerateKeyDialog({ open, onOpenChange }: Props) {
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (create.isPending) return
-    create.mutate({ name, mode: 'generate' }, { onSuccess: setMade })
+    setFields({})
+    setGeneralError(null)
+    create.mutate(
+      { name, mode: 'generate' },
+      {
+        onSuccess: setMade,
+        onError: (err) => {
+          const f = fieldCodes(err)
+          setFields(f)
+          if (!f.name) setGeneralError(err)
+        },
+      },
+    )
   }
-  const fields = fieldCodes(create.error)
   return (
     <Dialog open={open} onOpenChange={close} title={t('keys.generate_title')}>
       {made ? (
@@ -64,9 +86,16 @@ export function GenerateKeyDialog({ open, onOpenChange }: Props) {
         <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
           <p className="text-caption text-ink-muted">{t('keys.generate_desc')}</p>
           <Field label={t('common.name')} error={fieldText(t, fields.name)}>
-            <Input value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" />
+            <Input
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value)
+                setFields((prev) => omitKey(prev, 'name'))
+              }}
+              autoComplete="off"
+            />
           </Field>
-          {create.isError && !fields.name ? <Banner tone="danger">{errorText(t, create.error)}</Banner> : null}
+          {generalError ? <Banner tone="danger">{errorText(t, generalError)}</Banner> : null}
           <div className="flex justify-end">
             <Button variant="primary" type="submit" pending={create.isPending}>
               {t('keys.generate_submit')}
@@ -85,12 +114,23 @@ export function ImportKeyDialog({ open, onOpenChange }: Props) {
   const [priv, setPriv] = useState('')
   const [pass, setPass] = useState('')
   const [made, setMade] = useState<SSHKey>()
+  const [fields, setFields] = useState<Record<string, string>>({})
+  const [keyErr, setKeyErr] = useState<unknown>(null)
+  const [passErr, setPassErr] = useState<unknown>(null)
+  const [generalError, setGeneralError] = useState<unknown>(null)
+  const clearAllErrors = () => {
+    setFields({})
+    setKeyErr(null)
+    setPassErr(null)
+    setGeneralError(null)
+  }
   const close = (o: boolean) => {
     if (!o) {
       setName('')
       setPriv('')
       setPass('')
       setMade(undefined)
+      clearAllErrors()
       create.reset()
     }
     onOpenChange(o)
@@ -98,6 +138,7 @@ export function ImportKeyDialog({ open, onOpenChange }: Props) {
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (create.isPending) return
+    clearAllErrors()
     create.mutate(
       { name, mode: 'import', private_key: priv, ...(pass ? { passphrase: pass } : {}) },
       {
@@ -106,13 +147,25 @@ export function ImportKeyDialog({ open, onOpenChange }: Props) {
           setPriv('')
           setPass('')
           setMade(k)
+          clearAllErrors()
           create.reset() // the request (with the key in it) is dropped as well
+        },
+        onError: (err) => {
+          const f = fieldCodes(err)
+          const code = err instanceof ApiError ? err.code : ''
+          setFields(f)
+          setKeyErr(code === 'unsupported_key' ? err : null)
+          setPassErr(code === 'passphrase_required' || code === 'bad_passphrase' ? err : null)
+          if (
+            !['unsupported_key', 'passphrase_required', 'bad_passphrase', 'validation'].includes(code) ||
+            (code === 'validation' && Object.keys(f).length === 0)
+          ) {
+            setGeneralError(err)
+          }
         },
       },
     )
   }
-  const fields = fieldCodes(create.error)
-  const code = create.error instanceof ApiError ? create.error.code : ''
   return (
     <Dialog open={open} onOpenChange={close} title={t('keys.import_title')} wide>
       {made ? (
@@ -120,24 +173,47 @@ export function ImportKeyDialog({ open, onOpenChange }: Props) {
       ) : (
         <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
           <Field label={t('common.name')} error={fieldText(t, fields.name)}>
-            <Input value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" />
+            <Input
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value)
+                setFields((prev) => omitKey(prev, 'name'))
+              }}
+              autoComplete="off"
+            />
           </Field>
           <Field
             label={t('keys.private_key')}
             hint={t('keys.private_key_hint')}
-            error={code === 'unsupported_key' ? errorText(t, create.error) : fieldText(t, fields.private_key)}
+            error={keyErr ? errorText(t, keyErr) : fieldText(t, fields.private_key)}
           >
-            <Textarea mono rows={8} value={priv} onChange={(e) => setPriv(e.target.value)} autoComplete="off" />
+            <Textarea
+              mono
+              rows={8}
+              value={priv}
+              onChange={(e) => {
+                setPriv(e.target.value)
+                setFields((prev) => omitKey(prev, 'private_key'))
+                setKeyErr(null)
+                setPassErr(null)
+              }}
+              autoComplete="off"
+            />
           </Field>
           <Field
             label={t('keys.passphrase')}
-            error={code === 'passphrase_required' || code === 'bad_passphrase' ? errorText(t, create.error) : fieldText(t, fields.passphrase)}
+            error={passErr ? errorText(t, passErr) : fieldText(t, fields.passphrase)}
           >
-            <SecretInput value={pass} onChange={(e) => setPass(e.target.value)} />
+            <SecretInput
+              value={pass}
+              onChange={(e) => {
+                setPass(e.target.value)
+                setFields((prev) => omitKey(prev, 'passphrase'))
+                setPassErr(null)
+              }}
+            />
           </Field>
-          {create.isError && !['unsupported_key', 'passphrase_required', 'bad_passphrase', 'validation'].includes(code) ? (
-            <Banner tone="danger">{errorText(t, create.error)}</Banner>
-          ) : null}
+          {generalError ? <Banner tone="danger">{errorText(t, generalError)}</Banner> : null}
           <div className="flex justify-end">
             <Button variant="primary" type="submit" pending={create.isPending}>
               {t('keys.import_submit')}
@@ -155,14 +231,20 @@ export function RenameKeyDialog({ k, onClose }: { k: SSHKey | null; onClose: () 
   const rename = useRenameKey()
   const [name, setName] = useState('')
   const [shown, setShown] = useState<string>()
+  const [fields, setFields] = useState<Record<string, string>>({})
+  const [generalError, setGeneralError] = useState<unknown>(null)
   if (k && shown !== k.id) {
     setShown(k.id)
     setName(k.name)
+    setFields({})
+    setGeneralError(null)
     rename.reset()
   }
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (!k || rename.isPending) return
+    setFields({})
+    setGeneralError(null)
     rename.mutate(
       { id: k.id, name, version: k.version },
       {
@@ -171,16 +253,22 @@ export function RenameKeyDialog({ k, onClose }: { k: SSHKey | null; onClose: () 
           setShown(undefined)
           onClose()
         },
+        onError: (err) => {
+          const f = fieldCodes(err)
+          setFields(f)
+          if (!f.name) setGeneralError(err)
+        },
       },
     )
   }
-  const fields = fieldCodes(rename.error)
   return (
     <Dialog
       open={Boolean(k)}
       onOpenChange={(o) => {
         if (!o) {
           setShown(undefined)
+          setFields({})
+          setGeneralError(null)
           onClose()
         }
       }}
@@ -188,9 +276,16 @@ export function RenameKeyDialog({ k, onClose }: { k: SSHKey | null; onClose: () 
     >
       <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
         <Field label={t('common.name')} error={fieldText(t, fields.name)}>
-          <Input value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" />
+          <Input
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value)
+              setFields((prev) => omitKey(prev, 'name'))
+            }}
+            autoComplete="off"
+          />
         </Field>
-        {rename.isError && !fields.name ? <Banner tone="danger">{errorText(t, rename.error)}</Banner> : null}
+        {generalError ? <Banner tone="danger">{errorText(t, generalError)}</Banner> : null}
         <div className="flex justify-end">
           <Button variant="primary" type="submit" pending={rename.isPending}>
             {t('common.save')}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -34,8 +35,20 @@ const browseTimeout = 45 * time.Second
 func (a *API) registerBrowse() {
 	g := []Guard{NeedSession, NeedUnlocked}
 	a.Handle("GET /api/v1/browse", a.handleBrowseLocal, g...)
+	a.Handle("POST /api/v1/browse/mkdir", a.handleBrowseLocalMkdir, g...)
 	a.Handle("GET /api/v1/connections/{id}/browse", a.handleBrowseConnection, g...)
+	a.Handle("POST /api/v1/connections/{id}/browse/mkdir", a.handleBrowseConnectionMkdir, g...)
 	a.Handle("GET /api/v1/tasks/{id}/snapshots/{snapshot}/browse", a.handleBrowseSnapshot, g...)
+}
+
+type mkdirRequest struct {
+	Parent string `json:"parent"`
+	Name   string `json:"name"`
+}
+
+type mkdirJSON struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
 }
 
 type browseEntry struct {
@@ -56,6 +69,13 @@ type browseJSON struct {
 
 func badControl(s string) bool {
 	return !utf8.ValidString(s) || strings.IndexFunc(s, unicode.IsControl) >= 0
+}
+
+func validFolderName(name string) bool {
+	if name == "" || name == "." || name == ".." || badControl(name) {
+		return false
+	}
+	return !strings.ContainsAny(name, `/\`)
 }
 
 func badBrowsePath(w http.ResponseWriter, msg string) {
@@ -162,6 +182,58 @@ func (a *API) handleBrowseLocal(w http.ResponseWriter, r *http.Request) {
 	writeListing(w, dir, dir != want, entries)
 }
 
+// handleBrowseLocalMkdir creates a single subfolder inside an existing local
+// directory of tern's own file system.
+func (a *API) handleBrowseLocalMkdir(w http.ResponseWriter, r *http.Request) {
+	var req mkdirRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	fields := map[string]string{}
+	if req.Parent == "" || badControl(req.Parent) || !filepath.IsAbs(req.Parent) || filepath.Clean(req.Parent) != req.Parent {
+		fields["parent"] = "invalid"
+	}
+	if !validFolderName(req.Name) {
+		fields["name"] = "invalid"
+	}
+	if len(fields) > 0 {
+		msg := "invalid folder creation request"
+		if len(fields) == 1 {
+			if _, ok := fields["parent"]; ok {
+				msg = "the parent path must be absolute and clean, like /data/photos"
+			} else {
+				msg = "the folder name is not valid"
+			}
+		}
+		writeError(w, http.StatusBadRequest, "validation", msg, fields)
+		return
+	}
+	info, err := os.Stat(req.Parent)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "unreadable", "the parent folder "+req.Parent+" does not exist or cannot be accessed", nil)
+		return
+	}
+	if !info.IsDir() {
+		writeError(w, http.StatusBadRequest, "unreadable", "the parent path "+req.Parent+" is not a folder", nil)
+		return
+	}
+	target := filepath.Join(req.Parent, req.Name)
+	if err := os.Mkdir(target, 0o755); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			writeError(w, http.StatusConflict, "conflict", "the folder "+target+" already exists", nil)
+			return
+		}
+		msg := "the folder " + target + " cannot be created"
+		var pe *os.PathError
+		if errors.As(err, &pe) && pe.Err != nil {
+			msg += ": " + pe.Err.Error()
+		}
+		writeError(w, http.StatusBadRequest, "unreadable", msg, nil)
+		return
+	}
+	writeJSON(w, http.StatusCreated, mkdirJSON{Name: req.Name, Path: target})
+}
+
 // remoteJoin is the path of name inside dir on a remote end, in the form
 // tern stores remote paths: relative to the starting point unless absolute.
 func remoteJoin(dir, name string) string {
@@ -199,6 +271,55 @@ func cleanRemote(p string) string {
 	return p
 }
 
+// openRemote opens connection id for a browse or mkdir call, writes its
+// rclone.conf into a fresh run directory and returns a timeout-bounded
+// context, the config path, a redactor carrying the connection's secrets
+// and a cleanup function. On failure it has already written the HTTP error.
+func (a *API) openRemote(w http.ResponseWriter, r *http.Request, id string) (context.Context, string, *redact.Redactor, func(), bool) {
+	if _, err := a.d.Store.GetConnection(r.Context(), id); err != nil {
+		storeError(w, r, err, "connection")
+		return nil, "", nil, nil, false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), browseTimeout)
+	dir, err := rundir.New(a.d.Cfg.RuntimeDir, "api-"+model.NewID())
+	if err != nil {
+		cancel()
+		internalError(w, r, err)
+		return nil, "", nil, nil, false
+	}
+	red := redact.New()
+	acc, release, err := a.d.Access.Open(ctx, id, dir, red)
+	if err != nil {
+		dir.Close()
+		cancel()
+		switch {
+		case errors.Is(err, vault.ErrLocked):
+			writeError(w, http.StatusServiceUnavailable, "vault_locked", "the credential vault is locked; unlock it with the passphrase", nil)
+		case errors.Is(err, store.ErrNotFound):
+			storeError(w, r, err, "connection")
+		default:
+			internalError(w, r, err)
+		}
+		return nil, "", nil, nil, false
+	}
+	conf, err := rclone.WriteConfig(ctx, dir, acc, a.d.RcloneBin)
+	if err != nil {
+		release()
+		dir.Close()
+		cancel()
+		if !unreachableError(w, err) {
+			internalError(w, r, err)
+		}
+		return nil, "", nil, nil, false
+	}
+	cleanup := func() {
+		release()
+		dir.Close()
+		cancel()
+	}
+	return ctx, conf, red, cleanup, true
+}
+
 // handleBrowseConnection lists the folders in a directory at the remote end
 // of a stored connection, through rclone with the same configuration a sync
 // run gets. A directory that does not exist is answered with its nearest
@@ -211,39 +332,11 @@ func (a *API) handleBrowseConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	want = cleanRemote(want)
-	if _, err := a.d.Store.GetConnection(r.Context(), id); err != nil {
-		storeError(w, r, err, "connection")
+	ctx, conf, red, cleanup, ok := a.openRemote(w, r, id)
+	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), browseTimeout)
-	defer cancel()
-	dir, err := rundir.New(a.d.Cfg.RuntimeDir, "api-"+model.NewID())
-	if err != nil {
-		internalError(w, r, err)
-		return
-	}
-	defer dir.Close()
-	red := redact.New()
-	acc, release, err := a.d.Access.Open(ctx, id, dir, red)
-	if err != nil {
-		switch {
-		case errors.Is(err, vault.ErrLocked):
-			writeError(w, http.StatusServiceUnavailable, "vault_locked", "the credential vault is locked; unlock it with the passphrase", nil)
-		case errors.Is(err, store.ErrNotFound):
-			storeError(w, r, err, "connection")
-		default:
-			internalError(w, r, err)
-		}
-		return
-	}
-	defer release()
-	conf, err := rclone.WriteConfig(ctx, dir, acc, a.d.RcloneBin)
-	if err != nil {
-		if !unreachableError(w, err) {
-			internalError(w, r, err)
-		}
-		return
-	}
+	defer cleanup()
 	cur := want
 	for {
 		names, found, err := rclone.ListDirs(ctx, a.d.RcloneBin, conf, cur, red)
@@ -270,6 +363,64 @@ func (a *API) handleBrowseConnection(w http.ResponseWriter, r *http.Request) {
 		}
 		cur = parent
 	}
+}
+
+// handleBrowseConnectionMkdir creates a single subfolder inside an existing
+// directory at the remote end of a stored connection through rclone.
+func (a *API) handleBrowseConnectionMkdir(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req mkdirRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	fields := map[string]string{}
+	if badControl(req.Parent) {
+		fields["parent"] = "invalid"
+	}
+	if !validFolderName(req.Name) {
+		fields["name"] = "invalid"
+	}
+	if len(fields) > 0 {
+		msg := "invalid folder creation request"
+		if len(fields) == 1 {
+			if _, ok := fields["parent"]; ok {
+				msg = "the parent path must not contain control characters"
+			} else {
+				msg = "the folder name is not valid"
+			}
+		}
+		writeError(w, http.StatusBadRequest, "validation", msg, fields)
+		return
+	}
+	parent := cleanRemote(req.Parent)
+	ctx, conf, red, cleanup, ok := a.openRemote(w, r, id)
+	if !ok {
+		return
+	}
+	defer cleanup()
+	names, found, err := rclone.ListDirs(ctx, a.d.RcloneBin, conf, parent, red)
+	if err != nil {
+		if !unreachableError(w, err) {
+			internalError(w, r, err)
+		}
+		return
+	}
+	if !found {
+		writeError(w, http.StatusBadRequest, "unreadable", "the parent folder does not exist on the remote end", nil)
+		return
+	}
+	if slices.Contains(names, req.Name) {
+		writeError(w, http.StatusConflict, "conflict", "the folder already exists", nil)
+		return
+	}
+	target := remoteJoin(parent, req.Name)
+	if err := rclone.Mkdir(ctx, a.d.RcloneBin, conf, target, red); err != nil {
+		if !unreachableError(w, err) {
+			internalError(w, r, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusCreated, mkdirJSON{Name: req.Name, Path: target})
 }
 
 // unreachableError answers a remote end that failed to list. On false err

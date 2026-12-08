@@ -71,7 +71,14 @@ export function LoginPage() {
       ) : null}
       <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
         <Field label={t('login.password')} error={error}>
-          <SecretInput value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
+          <SecretInput
+            value={password}
+            onChange={(e) => {
+              setPassword(e.target.value)
+              if (error) setError(undefined)
+            }}
+            autoFocus
+          />
         </Field>
         {wait > 0 ? <Banner tone="danger">{t('login.wait', { n: wait })}</Banner> : null}
         <Button variant="primary" type="submit" pending={login.isPending} disabled={wait > 0} className="self-end">
